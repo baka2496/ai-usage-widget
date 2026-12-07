@@ -361,10 +361,17 @@ function addSection(stack, title, color, rows, note, noteColor, width, compact, 
 // 右上角的小字：多久前更新、電腦離線、或電腦那邊讀取失敗
 //   先判斷「手機讀不到 Gist」，再判斷「電腦太久沒上傳」，兩者不能混在一起
 //   （2026-11-19 曾因帳號改名讀不到，卻誤顯示成電腦離線）
+// 電腦最後一次上傳的時間（整份資料的 fetched_at）。用來分辨「電腦離線」和「只有某一家讀不到」
+let FEED_AT = null;
+
 function sourceNote(at, srcError, netError) {
   if (netError) return { text: "讀取失敗" + (at ? " · " + agoText(at) : ""), color: C_WARN };
   if (!at) return { text: "", color: C_SUB };
-  if (Date.now() - at > STALE_MIN * 60e3) return { text: "電腦離線 · " + agoText(at), color: C_WARN };
+  if (Date.now() - at > STALE_MIN * 60e3) {
+    // 電腦還有在上傳（其他家是新的），只是這一家讀不到：不能說電腦離線（2026-12-08 Claude 讀取失敗被誤顯示成電腦離線）
+    const pcAlive = FEED_AT && Date.now() - FEED_AT <= STALE_MIN * 60e3;
+    return { text: (pcAlive ? "讀取失敗 · " : "電腦離線 · ") + agoText(at), color: C_WARN };
+  }
   if (srcError) return { text: "⚠︎ " + agoText(at), color: C_WARN };
   return { text: agoText(at), color: C_SUB };
 }
@@ -385,6 +392,7 @@ function pick(rows, labels) {
 async function buildWidget(family, param) {
   const showAll = /\ball\b/i.test(param);
   const { feed, error: netErr } = await getFeed();
+  FEED_AT = feed && feed.fetched_at ? Date.parse(feed.fetched_at) : null;
   const claude = parseClaude(feed);
   const agy = agySource(feed);
   const app = parseGeminiApp(feed);

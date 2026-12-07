@@ -95,7 +95,14 @@ function Get-ClaudeUsage($cfg, $dir) {
             reset = $(if ($Matches[4]) { Convert-ClaudeReset $Matches[4] $Matches[5] } else { $null })
         }
     }
-    if ($rows.Count -eq 0) { throw '讀不到 Claude 額度（/usage 輸出格式可能改了）' }
+    if ($rows.Count -eq 0) {
+        # 保存原始輸出供查原因（只存在這台電腦，不上傳）。2026-12-08 01:49～02:19 曾連續失敗、當時沒留下輸出
+        $dump = Join-Path $here 'claude-usage-fail.txt'
+        $txt = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')`r`n$([string]$j.result)"
+        [IO.File]::WriteAllText($dump, $txt.Substring(0, [Math]::Min(4000, $txt.Length)), (New-Object Text.UTF8Encoding $false))
+        $first = (([string]$j.result) -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
+        throw "讀不到 Claude 額度（輸出開頭：$first；完整內容在 claude-usage-fail.txt）"
+    }
     return , $rows
 }
 

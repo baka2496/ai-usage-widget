@@ -117,6 +117,12 @@ const cases = [
     const r = await run({ routes: { api: { code: 404, body: "{}" } } });
     return r.texts.includes("找不到 Gist（代號錯了？）");
   }],
+  ["只有 Claude 46 分鐘沒更新、其他家是新的：顯示「讀取失敗」，不能說電腦離線（2026-12-08）", async () => {
+    const f = sampleFeed();
+    f.claude.fetched_at = iso(-46 * 60e3);
+    const r = await run({ routes: { api: apiOk(f) } });
+    return r.texts.some((t) => t.startsWith("讀取失敗 · 46分前")) && !r.texts.some((t) => t.includes("電腦離線"));
+  }],
   ["讀得到但電腦 2 小時沒上傳：才顯示「電腦離線」", async () => {
     const r = await run({ routes: { api: apiOk(sampleFeed({ fetchedAgo: 2 * H })) } });
     return r.texts.some((t) => t.startsWith("電腦離線 · 2時前")) && !r.texts.some((t) => t.includes("讀取失敗"));
