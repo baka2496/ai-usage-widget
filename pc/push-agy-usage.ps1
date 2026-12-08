@@ -13,28 +13,77 @@ function Write-Log($msg) {
     if ($all.Count -gt 300) { $all[-300..-1] | Set-Content $logFile -Encoding UTF8 }
 }
 
-# 在背景工作中執行 CLI 的 /usage，最多等 90 秒，回傳解析後的 JSON
-function Invoke-Usage($exe, $dir) {
-    $job = Start-Job -ScriptBlock {
-        param($dir, $exe)
-        [Console]::OutputEncoding = [Text.Encoding]::UTF8
-        Set-Location $dir
-        $env:AGY_CLI_DISABLE_AUTO_UPDATE = 'true'
-        $env:DISABLE_AUTOUPDATER = '1'
-        & $exe -p '/usage' --output-format json 2>$null | Out-String
-    } -ArgumentList $dir, $exe
-    if (-not (Wait-Job $job -Timeout 90)) {
-        Stop-Job $job; Remove-Job $job -Force
-        throw "$([IO.Path]::GetFileName($exe)) 超過 90 秒沒有回應"
+# ---------- 讀取四家，失敗的在時間允許時再試一次 ----------
+# 2026-12-08：claude.exe 偶爾超過 90 秒沒回應（平常 10～15 秒；當時電腦記憶體只剩 0.8 GB、CPU 100%），
+# 一次失敗手機就顯示 ⚠。現在失敗的會再讀一次，但整次執行不會超過工作排程的 5 分鐘上限。
+$JOB_TIMEOUT = 90
+
+# 要執行的程式和參數。直接啟動程式，不用 PowerShell 背景工作（Start-Job）：
+# 電腦很忙時光是啟動一個背景工作就要 50 秒以上（2026-12-08 實測），等於吃掉大半的 90 秒。
+function Get-UsageCommand($kind, $cfg, $dir) {
+    $q = { param($s) '"' + $s + '"' }
+    switch ($kind) {
+        'agy'    { return @{ exe = $cfg.agy_path; args = '-p /usage --output-format json'; dir = $dir } }
+        'claude' { return @{ exe = $cfg.claude_path; args = '-p /usage --output-format json'; dir = $dir } }
+        'gemini' { return @{ exe = $cfg.node_path; args = ((& $q (Join-Path $here 'read-gemini-usage.js')), (& $q $cfg.edge_path), (& $q $cfg.gemini_profile)) -join ' '; dir = $here } }
+        'codex'  { return @{ exe = $cfg.node_path; args = ((& $q (Join-Path $here 'read-codex-usage.js')), (& $q $cfg.codex_js)) -join ' '; dir = $here } }
     }
-    $raw = Receive-Job $job
-    Remove-Job $job -Force
+}
+
+# 執行程式，最多等 $JOB_TIMEOUT 秒；逾時就連同它開的子程式一起結束。回傳標準輸出（文字），逾時回傳 $null
+function Invoke-UsageCommand($cmd) {
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $cmd.exe
+    $psi.Arguments = $cmd.args
+    $psi.WorkingDirectory = $cmd.dir
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = New-Object Text.UTF8Encoding $false
+    $psi.EnvironmentVariables['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true'
+    $psi.EnvironmentVariables['DISABLE_AUTOUPDATER'] = '1'
+    $p = [Diagnostics.Process]::Start($psi)
+    $stdout = $p.StandardOutput.ReadToEndAsync()
+    $null = $p.StandardError.ReadToEndAsync()   # 不讀的話錯誤訊息塞滿時程式會卡住
+    if (-not $p.WaitForExit($JOB_TIMEOUT * 1000)) {
+        & taskkill.exe /T /F /PID $p.Id 2>&1 | Out-Null
+        return $null
+    }
+    $p.WaitForExit()
+    return $stdout.Result
+}
+
+$JOB_NAME = @{ agy = 'agy.exe'; claude = 'claude.exe'; gemini = 'Gemini 用量頁'; codex = 'Codex' }
+
+# 讀一家：回傳 @{ value; error }
+function Invoke-Usage($kind, $cfg, $dir) {
+    $raw = Invoke-UsageCommand (Get-UsageCommand $kind $cfg $dir)
+    if ($null -eq $raw) { return @{ value = $null; error = "$($JOB_NAME[$kind]) 超過 $JOB_TIMEOUT 秒沒有回應" } }
+    try {
+        $v = switch ($kind) {
+            'agy'    { Get-AgyUsage (ConvertFrom-CliJson $raw) }
+            'claude' { Get-ClaudeUsage (ConvertFrom-CliJson $raw) }
+            'gemini' { Get-GeminiAppUsage $raw }
+            'codex'  { Get-CodexUsage $raw }
+        }
+        return @{ value = $v; error = $null }
+    } catch { return @{ value = $null; error = $_.Exception.Message } }
+}
+
+function ConvertFrom-CliJson($raw) {
     try { return ($raw | ConvertFrom-Json) } catch { throw ('輸出不是 JSON：' + $raw.Substring(0, [Math]::Min(200, $raw.Length))) }
 }
 
+# 登入過期這類錯誤再試也沒用，其他（逾時、讀不懂）再試一次
+function Test-Retryable($msg) { return -not ($msg -match '登入|沒有設定') }
+
+# 工作排程 5 分鐘（300 秒）會強制結束；重試最多 $JOB_TIMEOUT 秒，再留 60 秒給上傳 Gist
+$TASK_LIMIT = 300
+function Test-RetryBudget($elapsedSec) { return ($elapsedSec + $JOB_TIMEOUT + 60) -le $TASK_LIMIT }
+
 # ---------- Antigravity ----------
-function Get-AgyUsage($cfg, $dir) {
-    $j = Invoke-Usage $cfg.agy_path $dir
+function Get-AgyUsage($j) {
     if ($j.status -ne 'SUCCESS' -or $j.command.name -ne 'usage' -or -not $j.command.data.groups) {
         throw 'agy 回傳格式不對（在終端機執行 agy 重新登入）'
     }
@@ -77,8 +126,7 @@ function Convert-ClaudeReset($text, $tz) {
     return $dt.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')
 }
 
-function Get-ClaudeUsage($cfg, $dir) {
-    $j = Invoke-Usage $cfg.claude_path $dir
+function Get-ClaudeUsage($j) {
     # 登入到期時間（/usage 的輸出裡就有，不用另外查）
     if ($j.credential_expires_at) { $script:claudeExpires = [string]$j.credential_expires_at }
     if ($j.is_error -or $j.local_command -ne 'usage' -or -not $j.result) {
@@ -108,19 +156,7 @@ function Get-ClaudeUsage($cfg, $dir) {
 
 # ---------- Gemini App（gemini.google.com/usage） ----------
 # 用專用的 Edge 設定檔在背景讀取網頁（不是官方介面）。登入過期時請執行 gemini-login.ps1。
-function Get-GeminiAppUsage($cfg) {
-    $script = Join-Path $here 'read-gemini-usage.js'
-    $job = Start-Job -ScriptBlock {
-        param($node, $script, $edge, $prof)
-        [Console]::OutputEncoding = [Text.Encoding]::UTF8
-        & $node $script $edge $prof 2>$null | Out-String
-    } -ArgumentList $cfg.node_path, $script, $cfg.edge_path, $cfg.gemini_profile
-    if (-not (Wait-Job $job -Timeout 90)) {
-        Stop-Job $job; Remove-Job $job -Force
-        throw 'Gemini 用量頁超過 90 秒沒有回應'
-    }
-    $raw = Receive-Job $job
-    Remove-Job $job -Force
+function Get-GeminiAppUsage($raw) {
     try { $j = $raw | ConvertFrom-Json } catch { throw ('讀 Gemini 用量頁的輸出不是 JSON：' + $raw.Substring(0, [Math]::Min(200, $raw.Length))) }
     if (-not $j.ok) {
         if ($j.error -eq 'login') { throw 'Google 登入過期（執行 gemini-login.ps1 重新登入）' }
@@ -133,19 +169,7 @@ function Get-GeminiAppUsage($cfg) {
 
 # ---------- Codex ----------
 # 透過 Codex 官方的 `codex app-server` 讀帳號額度（不呼叫模型、不花用量）
-function Get-CodexUsage($cfg) {
-    $script = Join-Path $here 'read-codex-usage.js'
-    $job = Start-Job -ScriptBlock {
-        param($node, $script, $codexJs)
-        [Console]::OutputEncoding = [Text.Encoding]::UTF8
-        & $node $script $codexJs 2>$null | Out-String
-    } -ArgumentList $cfg.node_path, $script, $cfg.codex_js
-    if (-not (Wait-Job $job -Timeout 90)) {
-        Stop-Job $job; Remove-Job $job -Force
-        throw 'Codex 超過 90 秒沒有回應'
-    }
-    $raw = Receive-Job $job
-    Remove-Job $job -Force
+function Get-CodexUsage($raw) {
     try { $j = $raw | ConvertFrom-Json } catch { throw ('讀 Codex 額度的輸出不是 JSON：' + $raw.Substring(0, [Math]::Min(200, $raw.Length))) }
     if (-not $j.ok) {
         if ($j.error -eq 'login') { throw 'Codex 登入過期（在終端機執行 codex login）' }
@@ -159,29 +183,41 @@ function Get-CodexUsage($cfg) {
 }
 
 # ---------- 主程式 ----------
+# 被測試程式用「. 檔名」載入時只載入函式，不執行（pc\test-retry.ps1）
+if ($MyInvocation.InvocationName -eq '.') { return }
+$startedAt = Get-Date
 try {
     $cfg = Get-Content (Join-Path $here 'config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $probeDir = Join-Path $here 'probe'
     New-Item -ItemType Directory -Force $probeDir | Out-Null
     $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 
-    $agy = $null; $agyErr = $null
-    try { $agy = Get-AgyUsage $cfg $probeDir } catch { $agyErr = $_.Exception.Message }
+    $script:claudeExpires = $null
+    $res = @{}
+    $kinds = @('agy')
+    if ($cfg.claude_path) { $kinds += 'claude' } else { $res['claude'] = @{ value = $null; error = '沒有設定 claude_path' } }
+    if ($cfg.node_path -and $cfg.edge_path -and $cfg.gemini_profile -and (Test-Path $cfg.gemini_profile)) { $kinds += 'gemini' }
+    else { $res['gemini'] = @{ value = $null; error = '沒有設定 Gemini App（執行 gemini-login.ps1）' } }
+    if ($cfg.node_path -and $cfg.codex_js -and (Test-Path $cfg.codex_js)) { $kinds += 'codex' }
+    else { $res['codex'] = @{ value = $null; error = '沒有設定 Codex（重跑 install.ps1）' } }
 
-    $claude = $null; $claudeErr = $null; $script:claudeExpires = $null
-    if ($cfg.claude_path) {
-        try { $claude = Get-ClaudeUsage $cfg $probeDir } catch { $claudeErr = $_.Exception.Message }
-    } else { $claudeErr = '沒有設定 claude_path' }
-
-    $gem = $null; $gemErr = $null
-    if ($cfg.node_path -and $cfg.edge_path -and $cfg.gemini_profile -and (Test-Path $cfg.gemini_profile)) {
-        try { $gem = Get-GeminiAppUsage $cfg } catch { $gemErr = $_.Exception.Message }
-    } else { $gemErr = '沒有設定 Gemini App（執行 gemini-login.ps1）' }
-
-    $codex = $null; $codexErr = $null
-    if ($cfg.node_path -and $cfg.codex_js -and (Test-Path $cfg.codex_js)) {
-        try { $codex = Get-CodexUsage $cfg } catch { $codexErr = $_.Exception.Message }
-    } else { $codexErr = '沒有設定 Codex（重跑 install.ps1）' }
+    # 一家一家讀（電腦很忙時同時跑好幾個反而更慢）
+    $round1 = @{}
+    foreach ($k in $kinds) { $round1[$k] = Invoke-Usage $k $cfg $probeDir }
+    $retried = @()
+    foreach ($k in $kinds) {
+        $res[$k] = $round1[$k]
+        if (-not $round1[$k].error -or -not (Test-Retryable $round1[$k].error)) { continue }
+        # 還有時間才重試，整次執行不能超過工作排程的 5 分鐘上限
+        if (-not (Test-RetryBudget ((Get-Date) - $startedAt).TotalSeconds)) { continue }
+        $again = Invoke-Usage $k $cfg $probeDir
+        if (-not $again.error) { $res[$k] = $again; $retried += $k }
+        else { $res[$k] = $again }
+    }
+    $agy = $res['agy'].value;       $agyErr = $res['agy'].error
+    $claude = $res['claude'].value; $claudeErr = $res['claude'].error
+    $gem = $res['gemini'].value;    $gemErr = $res['gemini'].error
+    $codex = $res['codex'].value;   $codexErr = $res['codex'].error
 
     if (-not $agy -and -not $claude -and -not $gem -and -not $codex) { throw "全部失敗 — agy: $agyErr / claude: $claudeErr / gemini: $gemErr / codex: $codexErr" }
 
@@ -243,6 +279,8 @@ try {
     if ($gemErr) { $status += " (gemini 失敗: $gemErr)" }
     if ($codex) { $status += ' codex ' + (($codex.rows | ForEach-Object { "$($_.label) $($_.used)%" }) -join '/') }
     if ($codexErr) { $status += " (codex 失敗: $codexErr)" }
+    foreach ($k in $retried) { $status += " (${k} 重試後成功，第一次：$($round1[$k].error))" }
+    $status += " [$([int]((Get-Date) - $startedAt).TotalSeconds) 秒]"
     Write-Log $status
 
     # Claude 登入剩 3 天內（或已過期）：另開一個程序跳出續期視窗，不卡住這次排程

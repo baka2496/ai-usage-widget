@@ -29,7 +29,7 @@ Google 沒有提供讀取 Gemini App 用量的官方介面。電腦用一個**�
 
 - 兩個 `/usage` 都是內建指令，**不會呼叫模型、不花 token**。
 - 手機不需要登入任何帳號。電腦關機或睡眠時數字不會更新，小工具會顯示「電腦離線 · X前」。
-- 其中一邊讀取失敗時，會沿用上次成功的數字，右上角顯示 ⚠︎。
+- 其中一邊讀取失敗時，會先自動重試一次；還是失敗就沿用上次成功的數字，右上角顯示 ⚠︎。
 - Gist 只有百分比和重置時間，沒有帳號或 token。私密 Gist 不會出現在搜尋結果或你的公開頁面，但拿到網址的人就能看到。
 
 ## 一、電腦端（Windows）
@@ -103,8 +103,10 @@ node tests/gemini-parse.test.js                             # Gemini 用量頁�
 node tests/codex-parse.test.js                              # Codex 額度的解析（用真實回應）
 node tests/phone-script.test.js                             # 要貼到手機的檔案：語法、編碼、是不是最新版
 powershell -ExecutionPolicy Bypass -File pc\test-notify.ps1  # 續期視窗的安全設定
+powershell -ExecutionPolicy Bypass -File pc\test-retry.ps1   # 逾時、重試、不超過排程 5 分鐘上限
 ```
-- **push.log 出現「claude 失敗」**：在終端機執行 `claude auth login` 重新登入。
+- **push.log 出現「超過 90 秒沒有回應」**：多半是電腦太忙（記憶體快用完、CPU 滿載），不是登入問題。上傳程式會在時間允許時自動重試一次（push.log 會寫「重試後成功」）；常常發生的話，關掉用不到的程式或重開機。
+- **push.log 出現「claude 失敗」（其他原因）**：在終端機執行 `claude auth login` 重新登入。
 - **push.log 出現「agy 失敗」**：在終端機執行 `agy` 重新登入。
 - **push.log 出現「codex 失敗」**：在終端機執行 `codex login` 重新登入。
 - **push.log 出現「Google 登入過期」**：執行 `gemini-login.ps1`。
