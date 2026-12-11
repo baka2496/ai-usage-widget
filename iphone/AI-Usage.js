@@ -22,7 +22,7 @@
 const FEED_URL = "";
 
 // 版本（年月日＋當天第幾版）。發佈新版時一定要調大，手機才會更新（tests/publish-widget.js 會檢查）
-const WIDGET_VERSION = 2026121101;
+const WIDGET_VERSION = 2026121102;
 const CODE_FILE = "AI-Usage.widget.js"; // Gist 裡的新版程式
 
 const STALE_MIN = 45;    // 資料超過這麼久沒更新 → 顯示「電腦離線」
@@ -644,7 +644,7 @@ async function settingsMenu() {
   while (true) {
     const a = new Alert();
     a.title = "AI 額度小工具";
-    a.message = "要設定哪一種尺寸顯示哪幾家？\n（有在小工具 Parameter 寫字母的，以 Parameter 為準）" + (UPDATED_TO ? `\n\n已更新到新版 ${UPDATED_TO}，下次打開生效。` : "");
+    a.message = `版本 ${WIDGET_VERSION}\n要設定哪一種尺寸顯示哪幾家？\n（有在小工具 Parameter 寫字母的，以 Parameter 為準）\n改完後，主畫面的小工具要等 iPhone 下次重新整理（通常 15 分鐘內）才會變。` + (UPDATED_TO ? `\n\n已更新到新版 ${UPDATED_TO}，下次打開生效。` : "");
     a.addAction("預覽中尺寸");
     for (const [fam, label, , def] of FAMILIES) {
       const cur = savedLetters(fam);
