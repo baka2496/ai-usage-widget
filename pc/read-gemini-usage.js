@@ -102,8 +102,9 @@ async function pageText(edge, profile, timeoutMs = 45000) {
     "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
     `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank",
   ], { stdio: "ignore", windowsHide: true });
+  let port = null;
   try {
-    const port = await waitPort(profile, 20000);
+    port = await waitPort(profile, 20000);
     const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     const page = list.find((t) => t.type === "page");
     if (!page) throw new Error("找不到 Edge 分頁");
@@ -123,8 +124,21 @@ async function pageText(edge, profile, timeoutMs = 45000) {
     c.close();
     return { href, text };
   } finally {
-    try { proc.kill(); } catch {}
+    if (port) await closeBrowser(port, proc); else { try { proc.kill(); } catch {} }
   }
+}
+
+// 關掉整個背景 Edge。只結束啟動的那個程序不夠：Edge 會交給別的程序，
+// 每次都留下約 13 個在背景吃記憶體（2026-12-11 發現）
+async function closeBrowser(port, proc) {
+  try {
+    const v = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+    const b = cdp(v.webSocketDebuggerUrl);
+    await b.ready;
+    await Promise.race([b.send("Browser.close"), sleep(3000)]);
+    b.close();
+  } catch {}
+  try { proc.kill(); } catch {}
 }
 
 module.exports = { parseUsage, parseReset };

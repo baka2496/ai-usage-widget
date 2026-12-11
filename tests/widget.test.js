@@ -7,10 +7,11 @@ const vm = require("vm");
 
 const SRC = fs.readFileSync(path.join(__dirname, "..", "iphone", "AI-Usage.js"), "utf8");
 const GIST = "0123456789abcdef0123456789abcdef";
-const iso = (ms) => new Date(Date.now() + ms).toISOString().replace(/\.\d+Z$/, "Z");
+// 未來的時間提早 30 秒：倒數一律是「59分」這種，不會因為剛好同一毫秒變成「1時0分」（2026-12-11 偶發失敗）
+const iso = (ms) => new Date(Date.now() + ms - (ms > 0 ? 30e3 : 0)).toISOString().replace(/\.\d+Z$/, "Z");
 const H = 3600e3, D = 86400e3;
 
-function sampleFeed({ fetchedAgo = 0, expiresIn = 20 * D, gemini = true, geminiError = null, codex = true, codexRows } = {}) {
+function sampleFeed({ fetchedAgo = 0, expiresIn = 20 * D, gemini = true, geminiError = null, codex = true, codexRows, muse = false, museError = null } = {}) {
   const at = iso(-fetchedAgo);
   return {
     v: 2, fetched_at: at,
@@ -28,8 +29,13 @@ function sampleFeed({ fetchedAgo = 0, expiresIn = 20 * D, gemini = true, geminiE
     // 2026-11-24 實際讀到的 Codex 免費方案：只有一筆「每月」，PowerShell 存成單一物件（不是清單）
     ...(codex ? { codex: { fetched_at: at, error: null, plan: "free",
       rows: codexRows || { label: "每月", mins: 43200, used: 2, reset: iso(22 * D) } } } : {}),
+    // 2026-12-11 實際讀到的 Muse：免費方案、每週 14%、只寫重設日期（12/17）；只有一筆，PowerShell 也可能存成單一物件
+    ...(muse ? { muse: { fetched_at: at, error: museError, plan: "免費方案",
+      rows: { label: "每週", used: 14, reset: iso(6 * D), reset_label: "12/17" } } } : {}),
   };
 }
+
+const ORDER = (texts) => texts.filter((t) => ["Claude", "Gemini", "Antigravity", "Codex", "Muse"].includes(t));
 
 // routes: { "api": {code, body} , "raw:<owner>": {code, body} }
 function run({ feedUrl = GIST, routes = {}, cache = null, family = "medium", param = "" }) {
@@ -170,7 +176,7 @@ const cases = [
   }],
   ["中尺寸上下兩組之間至少留 10 點（2026-11-24 實機截圖：只隔 4 點太擠、底下還空 24.5 點）", async () => {
     const m = SRC.match(/const GROUP_GAP = (\d+);/);
-    return !!m && Number(m[1]) >= 10 && (SRC.match(/addSpacer\(GROUP_GAP\)/g) || []).length === 2;
+    return !!m && Number(m[1]) >= 10 && (SRC.match(/addSpacer\(GROUP_GAP\)/g) || []).length >= 1;
   }],
   ["標題只寫「Gemini」，不寫「Gemini App」（2026-11-24 使用者要求）", async () => {
     for (const f of ["small", "medium", "large", "accessoryRectangular", "accessoryInline"]) {
@@ -240,6 +246,49 @@ const cases = [
       { id: "3p-weekly", window: "weekly", remaining: 0.6, reset: iso(5 * D), disabled: false } ] });
     const r = await run({ family: "large", param: "all", routes: { api: apiOk(feed) } });
     return !r.texts.includes("Claude/GPT 5h") && r.texts.includes("Claude/GPT 週") && r.texts.includes("40%");
+  }],
+  ["Muse：中尺寸參數 cgxm → 第四格換成 Muse，顯示 14% 和「12/17 重設」（只寫日期，不猜倒數）", async () => {
+    const r = await run({ param: "cgxm", routes: { api: apiOk(sampleFeed({ muse: true })) } });
+    return r.texts.includes("Muse") && r.texts.includes("14%") && r.texts.some((t) => t.startsWith("12/17 重設")) && !r.texts.includes("Antigravity");
+  }],
+  ["自訂順序：中尺寸 mcga → 左上 Muse、右上 Claude、左下 Gemini、右下 Antigravity", async () => {
+    const r = await run({ param: "mcga", routes: { api: apiOk(sampleFeed({ muse: true })) } });
+    // 先畫左欄（左上、左下）再畫右欄（右上、右下）
+    return ORDER(r.texts).join(",") === "Muse,Gemini,Claude,Antigravity";
+  }],
+  ["中尺寸沒寫參數：跟以前一樣 左 Claude/Codex、右 Gemini/Antigravity", async () => {
+    const r = await run({ routes: { api: apiOk(sampleFeed({ muse: true })) } });
+    return ORDER(r.texts).join(",") === "Claude,Codex,Gemini,Antigravity";
+  }],
+  ["中尺寸只選 3 家（cgm）也畫得出來，不會出錯", async () => {
+    const r = await run({ param: "cgm", routes: { api: apiOk(sampleFeed({ muse: true })) } });
+    return ORDER(r.texts).join(",") === "Claude,Muse,Gemini";
+  }],
+  ["參數寫名稱也可以：claude, muse（小尺寸）", async () => {
+    const r = await run({ family: "small", param: "claude, muse", routes: { api: apiOk(sampleFeed({ muse: true })) } });
+    return ORDER(r.texts).join(",") === "Claude,Muse";
+  }],
+  ["大尺寸沒寫參數：有 Muse 資料就五家都顯示，沒有就四家", async () => {
+    const a = await run({ family: "large", routes: { api: apiOk(sampleFeed({ muse: true })) } });
+    const b = await run({ family: "large", routes: { api: apiOk(sampleFeed()) } });
+    return ORDER(a.texts).join(",") === "Claude,Gemini,Antigravity,Codex,Muse" && ORDER(b.texts).join(",") === "Claude,Gemini,Antigravity,Codex";
+  }],
+  ["大尺寸參數 mx：只顯示 Muse、Codex，照順序", async () => {
+    const r = await run({ family: "large", param: "mx", routes: { api: apiOk(sampleFeed({ muse: true })) } });
+    return ORDER(r.texts).join(",") === "Muse,Codex";
+  }],
+  ["鎖定畫面：長方形 cm 顯示「Muse 14% 12/17」、單行 cgm 顯示「M 14%」", async () => {
+    const a = await run({ family: "accessoryRectangular", param: "cm", routes: { api: apiOk(sampleFeed({ muse: true })) } });
+    const b = await run({ family: "accessoryInline", param: "cgm", routes: { api: apiOk(sampleFeed({ muse: true })) } });
+    return a.texts.includes("Muse 14% 12/17") && b.texts.some((t) => t.endsWith("· M 14%"));
+  }],
+  ["Muse 登入過期：顯示紅字「Muse 需重新登入」", async () => {
+    const r = await run({ param: "cgxm", routes: { api: apiOk(sampleFeed({ muse: true, museError: "login" })) } });
+    return r.texts.includes("Muse 需重新登入");
+  }],
+  ["選了 Muse 但電腦還沒設定：顯示說明，不顯示假的 0%", async () => {
+    const r = await run({ param: "cgxm", routes: { api: apiOk(sampleFeed()) } });
+    return r.texts.includes("電腦尚未上傳 Muse 資料") && !r.texts.includes("0%");
   }],
   ["所有尺寸都畫得出來（小/中/大/鎖定畫面三種）", async () => {
     for (const f of ["small", "medium", "large", "accessoryRectangular", "accessoryCircular", "accessoryInline"]) {

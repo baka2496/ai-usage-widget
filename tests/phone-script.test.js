@@ -23,7 +23,7 @@ for (const f of files) {
   catch (e) { err = String(e.stderr || e.message).split("\n").find((l) => /Error/.test(l)) || "語法錯誤"; }
   check(`${f}：語法正確（Scriptable 能執行）`, !err, err);
   // 2. 編碼：UTF-8、沒有亂碼字元、中文註解還在
-  check(`${f}：是 UTF-8，中文沒有變亂碼`, !text.includes("�") && text.includes("小工具參數") && text.includes("讀 Gist"), "找不到正常的中文");
+  check(`${f}：是 UTF-8，中文沒有變亂碼`, !text.includes("�") && text.includes("自訂要顯示哪幾家") && text.includes("讀 Gist"), "找不到正常的中文");
 }
 if (files.includes("AI-Usage.mine.js")) {
   const mine = fs.readFileSync(path.join(dir, "AI-Usage.mine.js"), "utf8");

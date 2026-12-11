@@ -3,16 +3,16 @@
 // icon-color: deep-gray; icon-glyph: tachometer-alt;
 
 // ============================================================
-//  AI 額度小工具：Claude + Gemini App + Antigravity CLI + Codex
+//  AI 額度小工具：Claude + Gemini App + Antigravity CLI + Codex + Meta Muse
 //  注意：Gemini App（gemini.google.com）和 Antigravity CLI 的額度是分開計算的。
-//  電腦每 15 分鐘把 `claude /usage`、`agy /usage` 和 Gemini 用量頁上傳到私密 Gist，
-//  這裡只讀 Gist，手機不需要登入任何帳號。
+//  電腦每 15 分鐘把各家用量上傳到私密 Gist，這裡只讀 Gist，手機不需要登入任何帳號。
 //
-//  小工具參數（長按小工具 → 編輯小工具 → Parameter）：c=Claude g=Gemini App a=Antigravity x=Codex
-//    小尺寸：第二家要換成誰，例如 codex 或 x（預設 Gemini App）；也可以指定兩家，例如 gx
-//    鎖定畫面長方形／單行：要顯示哪幾家、照順序，例如 cgx（預設 cga，長方形最多 3 家）
-//    鎖定畫面圓形：顯示哪一家，例如 codex（預設 claude）
-//    大尺寸：all → Antigravity 也顯示「Claude 和 GPT」那組
+//  ★ 自訂要顯示哪幾家：長按小工具 → 編輯小工具 → Parameter，照順序寫字母
+//     c=Claude  g=Gemini  a=Antigravity  x=Codex  m=Muse（也可以寫名稱，例如 claude,muse）
+//    小尺寸：最多 2 家（預設 cg；只寫一個字母時，第二家換成它）
+//    中尺寸：最多 4 家，2×2，順序是 左上、右上、左下、右下（預設 cgxa）
+//    大尺寸：最多 5 家，由上往下（預設全部）；加 all → Antigravity 也顯示「Claude 和 GPT」那組
+//    鎖定畫面長方形：最多 3 家（預設 cga）；單行：幾家都可以（預設 cga）；圓形：第一家（預設 c）
 // ============================================================
 
 // ★ 把電腦 install.ps1 最後印出來的 Gist 代號（或完整網址）貼在這裡
@@ -26,6 +26,7 @@ const C_CLAUDE = new Color("#D97757");
 const C_GEMINI = new Color("#4C8DF6"); // Gemini App
 const C_AGY = new Color("#2FB39A");    // Antigravity
 const C_CODEX = new Color("#A78BFA");  // Codex
+const C_MUSE = new Color("#EC6FA0");   // Meta Muse
 const C_WARN = new Color("#F5A623");
 const C_DANGER = new Color("#E5484D");
 const C_TRACK = Color.dynamic(new Color("#000000", 0.10), new Color("#FFFFFF", 0.16));
@@ -140,16 +141,31 @@ function parseCodex(feed) {
   return { rows, at: c.fetched_at ? Date.parse(c.fetched_at) : null, error: c.error || null, plan: c.plan || null };
 }
 
-// 參數 → 要顯示哪幾家：c=Claude、g=Gemini App、a=Antigravity、x=Codex
-//   可以寫字母（"cgx"）或名稱（"codex"、"claude,codex"）
+// Meta Muse（muse.ai 設定 → 用量）：電腦整理成跟 Codex 一樣的 rows
+function parseMuse(feed) {
+  const m = feed && feed.muse;
+  if (!m) return { rows: [], at: null, error: "nomuse" };
+  // Muse 只寫重設「日期」不寫幾點（例如 12月17日）：顯示「12/17 重設」，不顯示猜出來的倒數
+  const rows = toArr(m.rows).map((r) => ({ label: r.label || "額度", used: clamp(r.used), reset: r.reset || null, resetLabel: r.reset_label || null }));
+  return { rows, at: m.fetched_at ? Date.parse(m.fetched_at) : null, error: m.error || null };
+}
+
+// 參數 → 要顯示哪幾家（照順序）：c=Claude、g=Gemini App、a=Antigravity、x=Codex、m=Muse
+//   可以寫字母（"cgxm"）或名稱（"codex"、"claude,muse"），大小寫、空白、逗號都可以
 function paramLetters(param) {
   const p = String(param || "").toLowerCase().replace(/\ball\b/g, "").trim();
   if (!p) return [];
-  const NAMES = { claude: "c", gemini: "g", antigravity: "a", agy: "a", codex: "x" };
+  const NAMES = { claude: "c", gemini: "g", antigravity: "a", agy: "a", codex: "x", muse: "m", meta: "m" };
   const words = p.split(/[\s,，、]+/).filter(Boolean);
   if (words.every((w) => NAMES[w])) return [...new Set(words.map((w) => NAMES[w]))];
-  if (/^[cgax]{1,4}$/.test(p)) return [...new Set(p.split(""))];
+  const letters = p.replace(/[\s,，、]+/g, "");
+  if (/^[cgaxm]{1,5}$/.test(letters)) return [...new Set(letters.split(""))];
   return [];
+}
+
+// 中尺寸的 2×2 順序：左上、右上、左下、右下
+function mediumLayout(ks) {
+  return { left: [ks[0], ks[2]].filter(Boolean), right: [ks[1], ks[3]].filter(Boolean) };
 }
 
 const SHORT = { "5 小時": "5h", "每週": "週", "每月": "月" };
@@ -295,6 +311,7 @@ const ERR_TEXT = {
   noclaude: "電腦尚未上傳 Claude 資料",
   nogemini: "電腦尚未上傳 Gemini 資料",
   nocodex: "電腦尚未上傳 Codex 資料",
+  nomuse: "電腦尚未上傳 Muse 資料",
 };
 
 // ------------------------------------------------------------
@@ -329,8 +346,8 @@ function addRow(stack, row, base, width, compact) {
   l.lineLimit = 1;
   top.addSpacer();
   // 重設倒數：所有尺寸都顯示（2026-11-24 使用者要求；精簡版字小一點）
-  if (row.reset) {
-    const r = top.addText(untilText(row.reset) + (compact ? " " : "  "));
+  if (row.resetLabel || row.reset) {
+    const r = top.addText((row.resetLabel ? row.resetLabel + " 重設" : untilText(row.reset)) + (compact ? " " : "  "));
     r.font = Font.systemFont(compact ? 8.5 : 9);
     r.textColor = C_SUB;
     r.lineLimit = 1;
@@ -397,6 +414,7 @@ async function buildWidget(family, param) {
   const agy = agySource(feed);
   const app = parseGeminiApp(feed);
   const codex = parseCodex(feed);
+  const muse = parseMuse(feed);
   const noData = ERR_TEXT[netErr] || (netErr ? "讀取失敗" : null);
   const exp = expiryText(claude.expires);
   const loginNote = (src, who) => (src.error === "login" && !netErr ? { text: who + " 需重新登入", color: C_DANGER } : null);
@@ -415,7 +433,12 @@ async function buildWidget(family, param) {
     x: { name: "Codex", lock: "Codex", short: "Cx", color: C_CODEX, rows: codex.rows, first: null,
          note: loginNote(codex, "Codex") || sourceNote(codex.at, codex.error && codex.error !== "nocodex", netErr),
          err: noData || (codex.error === "nocodex" ? ERR_TEXT.nocodex : null) },
+    m: { name: "Muse", lock: "Muse", short: "M", color: C_MUSE, rows: muse.rows, first: "5 小時",
+         note: loginNote(muse, "Muse") || sourceNote(muse.at, muse.error && muse.error !== "nomuse", netErr),
+         err: noData || (muse.error === "nomuse" ? ERR_TEXT.nomuse : null) },
   };
+  // 各家在精簡版（小、中尺寸）顯示的兩列
+  const shortRows = (k) => (k === "c" ? pick(P.c.rows, ["5 小時", "每週"]) : k === "a" ? P.a.rows : P[k].rows.slice(0, 2));
   const firstRow = (k) => (P[k].first ? pick(P[k].rows, [P[k].first])[0] : null) || P[k].rows[0];
   const pct = (r) => (r ? r.used + "%" : "—");
   const letters = paramLetters(param);
@@ -452,7 +475,7 @@ async function buildWidget(family, param) {
     for (const k of ks) {
       // 不寫「5h／週」，改放重設倒數（短的是 5 小時、長的是每週／每月）（2026-11-24 使用者要求）
       // 倒數只寫到小時或天：完整寫法（4時59分）最長要縮到 60%，超過 iPhone 的 70% 下限會被切掉
-      const parts = two(k).map((r) => `${pct(r)} ${r.reset ? lockUntil(r.reset) : ""}`.trim());
+      const parts = two(k).map((r) => `${pct(r)} ${r.resetLabel || (r.reset ? lockUntil(r.reset) : "")}`.trim());
       const t = w.addText(`${P[k].lock} ${parts.length ? parts.join(" ") : "—"}`);
       t.font = Font.semiboldSystemFont(13);
       t.lineLimit = 1;
@@ -473,44 +496,48 @@ async function buildWidget(family, param) {
     const ks = letters.length >= 2 ? letters.slice(0, 2)
       : letters.length === 1 && letters[0] !== "c" ? ["c", letters[0]] : ["c", "g"];
     w.setPadding(10, 12, 10, 12);
-    section(w, ks[0], two(ks[0]), 128, true);
-    w.addSpacer();
-    section(w, ks[1], two(ks[1]), 128, true);
+    section(w, ks[0], shortRows(ks[0]), 128, true);
+    if (ks[1]) {
+      w.addSpacer();
+      section(w, ks[1], shortRows(ks[1]), 128, true);
+    }
     return w;
   }
 
   if (family === "large") {
+    // 預設全部（還沒設定 Muse 的話不顯示 Muse）；參數可以選幾家、照順序（2026-12-11 使用者要求可自訂）
+    const ks = letters.length ? letters : ["c", "g", "a", "x"].concat(feed && feed.muse ? ["m"] : []);
+    const tight = ks.length >= 5; // 五家都放：每家都用精簡版才放得下
     w.setPadding(14, 16, 14, 16);
     const width = 290;
-    section(w, "c", P.c.rows, width, false);
-    w.addSpacer(10);
-    section(w, "g", P.g.rows, width, false);
-    w.addSpacer(10);
-    section(w, "a", showAll ? P.a.allRows : P.a.allRows.filter((r) => !/^Claude\/GPT/.test(r.label)), width, true);
-    w.addSpacer(10);
-    section(w, "x", P.x.rows, width, true);
+    ks.forEach((k, i) => {
+      if (i > 0) w.addSpacer(tight ? 8 : 10);
+      const rows = k === "a"
+        ? (showAll ? P.a.allRows : P.a.allRows.filter((r) => !/^Claude\/GPT/.test(r.label)))
+        : tight ? shortRows(k) : P[k].rows;
+      section(w, k, rows, width, tight || k === "a" || k === "x" || k === "m");
+    });
     w.addSpacer();
     return w;
   }
 
-  // medium（預設）：2×2，左 Claude / Codex，右 Gemini / Antigravity（精簡版，字小一點，含重設倒數）
+  // medium（預設）：2×2，順序是 左上、右上、左下、右下；預設 cgxa＝左 Claude / Codex，右 Gemini / Antigravity
   // 間距依 2026-11-24 實機截圖調整：原本上下兩組只隔 4 點，底下空了 24.5 點
   const GROUP_GAP = 14;
   w.setPadding(14, 14, 10, 14);
   const row = w.addStack();
   row.topAlignContent();
   const width = 138;
-  const left = row.addStack();
-  left.layoutVertically();
-  section(left, "c", pick(P.c.rows, ["5 小時", "每週"]), width, true);
-  left.addSpacer(GROUP_GAP);
-  section(left, "x", two("x"), width, true);
-  row.addSpacer(16);
-  const right = row.addStack();
-  right.layoutVertically();
-  section(right, "g", two("g"), width, true);
-  right.addSpacer(GROUP_GAP);
-  section(right, "a", P.a.rows, width, true);
+  const layout = mediumLayout(letters.length ? letters.slice(0, 4) : ["c", "g", "x", "a"]);
+  [layout.left, layout.right].forEach((col, ci) => {
+    if (ci > 0) row.addSpacer(16);
+    const s = row.addStack();
+    s.layoutVertically();
+    col.forEach((k, i) => {
+      if (i > 0) s.addSpacer(GROUP_GAP);
+      section(s, k, shortRows(k), width, true);
+    });
+  });
   w.addSpacer();
   return w;
 }

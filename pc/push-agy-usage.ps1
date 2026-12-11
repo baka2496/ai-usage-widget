@@ -27,6 +27,7 @@ function Get-UsageCommand($kind, $cfg, $dir) {
         'claude' { return @{ exe = $cfg.claude_path; args = '-p /usage --output-format json'; dir = $dir } }
         'gemini' { return @{ exe = $cfg.node_path; args = ((& $q (Join-Path $here 'read-gemini-usage.js')), (& $q $cfg.edge_path), (& $q $cfg.gemini_profile)) -join ' '; dir = $here } }
         'codex'  { return @{ exe = $cfg.node_path; args = ((& $q (Join-Path $here 'read-codex-usage.js')), (& $q $cfg.codex_js)) -join ' '; dir = $here } }
+        'muse'   { return @{ exe = $cfg.node_path; args = ((& $q (Join-Path $here 'read-muse-usage.js')), (& $q $cfg.edge_path), (& $q $cfg.gemini_profile)) -join ' '; dir = $here } }
     }
 }
 
@@ -54,7 +55,7 @@ function Invoke-UsageCommand($cmd) {
     return $stdout.Result
 }
 
-$JOB_NAME = @{ agy = 'agy.exe'; claude = 'claude.exe'; gemini = 'Gemini 用量頁'; codex = 'Codex' }
+$JOB_NAME = @{ agy = 'agy.exe'; claude = 'claude.exe'; gemini = 'Gemini 用量頁'; codex = 'Codex'; muse = 'Muse 設定頁' }
 
 # 讀一家：回傳 @{ value; error }
 function Invoke-Usage($kind, $cfg, $dir) {
@@ -66,6 +67,7 @@ function Invoke-Usage($kind, $cfg, $dir) {
             'claude' { Get-ClaudeUsage (ConvertFrom-CliJson $raw) }
             'gemini' { Get-GeminiAppUsage $raw }
             'codex'  { Get-CodexUsage $raw }
+            'muse'   { Get-MuseUsage $raw }
         }
         return @{ value = $v; error = $null }
     } catch { return @{ value = $null; error = $_.Exception.Message } }
@@ -182,6 +184,20 @@ function Get-CodexUsage($raw) {
     return [ordered]@{ plan = $j.plan; rows = $rows }
 }
 
+# ---------- Meta Muse ----------
+# 用專用 Edge 在背景開 muse.ai → 設定 → 使用量（不是官方介面）。登入過期時請執行 muse-login.ps1。
+function Get-MuseUsage($raw) {
+    try { $j = $raw | ConvertFrom-Json } catch { throw ('讀 Muse 用量的輸出不是 JSON：' + $raw.Substring(0, [Math]::Min(200, $raw.Length))) }
+    if (-not $j.ok) {
+        if ($j.error -eq 'login') { throw 'Muse 登入過期（執行 muse-login.ps1 重新登入）' }
+        if ($j.error -eq 'parse') { throw '看不懂 Muse 設定頁（Meta 可能改版了）' }
+        throw [string]$j.error
+    }
+    # Muse 只寫重設「日期」不寫幾點：reset_label（例如 12/17）給手機直接顯示，不算倒數
+    $rows = @([ordered]@{ label = '每週'; used = [double]$j.weekly.used; reset = $j.weekly.reset; reset_label = $j.weekly.reset_label })
+    return [ordered]@{ plan = [string]$j.plan; rows = $rows; extra = $(if ($j.extra) { [double]$j.extra.used } else { $null }) }
+}
+
 # ---------- 主程式 ----------
 # 被測試程式用「. 檔名」載入時只載入函式，不執行（pc\test-retry.ps1）
 if ($MyInvocation.InvocationName -eq '.') { return }
@@ -200,6 +216,9 @@ try {
     else { $res['gemini'] = @{ value = $null; error = '沒有設定 Gemini App（執行 gemini-login.ps1）' } }
     if ($cfg.node_path -and $cfg.codex_js -and (Test-Path $cfg.codex_js)) { $kinds += 'codex' }
     else { $res['codex'] = @{ value = $null; error = '沒有設定 Codex（重跑 install.ps1）' } }
+    # Muse 跟 Gemini 共用專用 Edge；登入過才讀（有 muse_enabled 或執行過 muse-login.ps1）
+    if ($cfg.node_path -and $cfg.edge_path -and $cfg.gemini_profile -and (Test-Path (Join-Path $here 'read-muse-usage.js')) -and (Test-Path (Join-Path $here 'muse-enabled'))) { $kinds += 'muse' }
+    else { $res['muse'] = @{ value = $null; error = '沒有設定 Muse（執行 muse-login.ps1）' } }
 
     # 一家一家讀（電腦很忙時同時跑好幾個反而更慢）
     $round1 = @{}
@@ -218,8 +237,10 @@ try {
     $claude = $res['claude'].value; $claudeErr = $res['claude'].error
     $gem = $res['gemini'].value;    $gemErr = $res['gemini'].error
     $codex = $res['codex'].value;   $codexErr = $res['codex'].error
+    $muse = $res['muse'].value;     $museErr = $res['muse'].error
+    $museOn = $kinds -contains 'muse'
 
-    if (-not $agy -and -not $claude -and -not $gem -and -not $codex) { throw "全部失敗 — agy: $agyErr / claude: $claudeErr / gemini: $gemErr / codex: $codexErr" }
+    if (-not $agy -and -not $claude -and -not $gem -and -not $codex -and -not $muse) { throw "全部失敗 — agy: $agyErr / claude: $claudeErr / gemini: $gemErr / codex: $codexErr" }
 
     # 某一邊失敗時，沿用上一次成功的資料，並標記錯誤
     $outFile = Join-Path $here 'agy-usage.json'
@@ -256,6 +277,12 @@ try {
             plan       = $(if ($codex) { $codex.plan } elseif ($prev -and $prev.codex) { $prev.codex.plan } else { $null })
             rows       = @(if ($codex) { $codex.rows } elseif ($prev -and $prev.codex) { $prev.codex.rows } else { @() })
         }
+        muse       = $(if (-not $museOn) { $null } else { [ordered]@{
+            fetched_at = $(if ($muse) { $now } elseif ($prev -and $prev.muse) { $prev.muse.fetched_at } else { $null })
+            error      = $(if ($museErr -and $museErr -like 'Muse 登入過期*') { 'login' } else { $museErr })
+            plan       = $(if ($muse) { $muse.plan } elseif ($prev -and $prev.muse) { $prev.muse.plan } else { $null })
+            rows       = @(if ($muse) { $muse.rows } elseif ($prev -and $prev.muse) { $prev.muse.rows } else { @() })
+        } })
     }
     $json = $payload | ConvertTo-Json -Depth 8 -Compress
     [IO.File]::WriteAllText($outFile, $json, (New-Object Text.UTF8Encoding $false))
@@ -279,6 +306,8 @@ try {
     if ($gemErr) { $status += " (gemini 失敗: $gemErr)" }
     if ($codex) { $status += ' codex ' + (($codex.rows | ForEach-Object { "$($_.label) $($_.used)%" }) -join '/') }
     if ($codexErr) { $status += " (codex 失敗: $codexErr)" }
+    if ($muse) { $status += " muse 每週 $($muse.rows[0].used)%" }
+    if ($museOn -and $museErr) { $status += " (muse 失敗: $museErr)" }
     foreach ($k in $retried) { $status += " (${k} 重試後成功，第一次：$($round1[$k].error))" }
     $status += " [$([int]((Get-Date) - $startedAt).TotalSeconds) 秒]"
     Write-Log $status

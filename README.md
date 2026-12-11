@@ -1,4 +1,4 @@
-# AI 額度小工具（Claude + Gemini App + Antigravity CLI + Codex）
+# AI 額度小工具（Claude + Gemini App + Antigravity CLI + Codex + Meta Muse）
 
 iPhone 主畫面／鎖定畫面小工具，顯示：
 
@@ -6,6 +6,7 @@ iPhone 主畫面／鎖定畫面小工具，顯示：
 - **Gemini App**：gemini.google.com/usage 上的「目前用量」和「每週上限」
 - **Antigravity CLI**：5 小時／每週、Argon 每週、Claude/GPT 那組（停用中的限制不顯示）
 - **Codex**：方案的額度視窗（免費版是「每月」；付費版通常是 5 小時＋每週），透過 Codex 官方的 `codex app-server` 讀取（`pc/read-codex-usage.js`），不呼叫模型、不花用量。需要 npm 安裝的 `codex` 並已登入（`codex login`）。
+- **Meta Muse**：muse.ai → 設定 → 一般 →「使用量」的每週已用 % 和重設日期（Muse 只寫日期、不寫幾點，所以小工具顯示「12/17 重設」，不顯示倒數）
 
 > **Gemini App 和 Antigravity 的額度是分開算的**：重置時間和數字都不同，所以小工具分成兩欄。
 
@@ -14,8 +15,17 @@ Windows 電腦（每 15 分鐘）                       GitHub               iPh
 claude -p /usage --output-format json ─┐
 agy    -p /usage --output-format json ─┤
 codex app-server（account/rateLimits）─┼──►  私密 Gist  ◄── 讀取 ──  AI-Usage.js
-Edge（背景）讀 gemini.google.com/usage ─┘
+Edge（背景）讀 gemini.google.com/usage ─┤
+Edge（背景）讀 muse.ai 設定 → 使用量  ─┘
 ```
+
+### Meta Muse 用量怎麼讀（非官方）
+
+Meta 沒有提供讀取 Muse 用量的官方介面。電腦用跟 Gemini 同一個專用 Edge，在背景打開 muse.ai、點開「設定」，只讀設定視窗裡「使用量」那一段（`pc/read-muse-usage.js`），**不讀聊天內容**。
+
+- 第一次：執行 `%USERPROFILE%\ai-usage-widget\muse-login.ps1`，在跳出的 Edge 視窗登入 Muse，看到聊天畫面後關掉視窗。
+- 不想再讀 Muse：刪掉 `%USERPROFILE%\ai-usage-widget\muse-enabled` 這個檔案。
+- Meta 改版時可能讀不到（push.log 會寫「看不懂 Muse 設定頁」），需要更新 `parseMuse()`。
 
 ### Gemini App 用量怎麼讀（非官方）
 
@@ -76,16 +86,18 @@ Google 沒有提供讀取 Gemini App 用量的官方介面。電腦用一個**�
 
 ### 尺寸與參數
 
-小工具上的「Gemini」就是 Gemini App 的額度。參數用字母或名稱指定要顯示哪幾家：`c`＝Claude、`g`＝Gemini、`a`＝Antigravity、`x`＝Codex（例如 `cgx`，或 `codex`）。
+小工具上的「Gemini」就是 Gemini App 的額度。
 
-| 位置 | 內容 | Parameter |
+**自訂要顯示哪幾家**：長按小工具 → 編輯小工具 → Parameter，照順序寫字母：`c`＝Claude、`g`＝Gemini、`a`＝Antigravity、`x`＝Codex、`m`＝Muse（也可以寫名稱，例如 `claude, muse`）。每個小工具可以各寫各的。
+
+| 位置 | 預設顯示 | 自訂（Parameter 例子） |
 |---|---|---|
-| 小 | Claude 和 Gemini，含重設倒數 | 第二家換人：`codex`、`antigravity`；或指定兩家：`gx` |
-| 中（推薦） | 2×2：左 Claude／Codex，右 Gemini／Antigravity，含重設倒數 | — |
-| 大 | 四家全部，含重設倒數 | `all`：Antigravity 也顯示 Claude/GPT 那組 |
-| 鎖定畫面・長方形 | `Claude 30% 2時 24% 5天` / `Gemini …` / `Antigravity …`：每家兩組「已用 % + 重設倒數」（倒數只寫到小時或天，完整的倒數看主畫面），前面是 5 小時、後面是每週（Codex 免費版只有每月一組）（最多 3 家；Claude 登入快到期時，第三行改成提醒） | 例如 `cgx` 把第三行換成 Codex |
-| 鎖定畫面・圓形 | 一家的額度圓環 | `claude`（預設）、`gemini`、`antigravity`、`codex` |
-| 鎖定畫面・單行 | `C 30% · G 26% · A 0%`（Codex 顯示為 `Cx`） | 例如 `cgax` 顯示四家 |
+| 小 | Claude、Gemini | 最多 2 家：`cm`＝Claude＋Muse；只寫一個字母（例如 `m`）＝第二家換成它 |
+| 中（推薦） | 2×2：`cgxa`＝左上 Claude、右上 Gemini、左下 Codex、右下 Antigravity | 最多 4 家，順序是左上、右上、左下、右下：`cgxm`＝右下換成 Muse；`mcga`＝左上 Muse… 只寫 3 家也可以 |
+| 大 | 全部（有設定 Muse 就五家） | 最多 5 家、由上往下：`mx`＝只看 Muse 和 Codex；加 `all`＝Antigravity 也顯示 Claude/GPT 那組 |
+| 鎖定畫面・長方形 | `cga`：每家一行「已用 % + 重設倒數」，前面是 5 小時、後面是每週（Muse 寫重設日期，例如 `Muse 14% 12/17`） | 最多 3 家：`cgm`（Claude 登入快到期時，第三行改成提醒） |
+| 鎖定畫面・圓形 | Claude | 第一家：`m`、`gemini`… |
+| 鎖定畫面・單行 | `C 16% · G 0% · A 22%`（Codex 是 `Cx`、Muse 是 `M`） | `cgm`；太多家會被 iPhone 切掉，建議 3 家以內 |
 
 數字都是**已使用 %**，70% 以上變黃、90% 以上變紅。
 
@@ -101,6 +113,8 @@ Google 沒有提供讀取 Gemini App 用量的官方介面。電腦用一個**�
 node tests/widget.test.js                                   # 小工具：讀取方式、錯誤顯示、各尺寸
 node tests/gemini-parse.test.js                             # Gemini 用量頁的解析（用真實頁面文字）
 node tests/codex-parse.test.js                              # Codex 額度的解析（用真實回應）
+node tests/muse-parse.test.js                               # Muse 設定頁的解析（用真實畫面文字）、背景 Edge 有關乾淨
+node tests/render-mockup.js 資料.json 輸出.html medium: medium:cgxm   # 在電腦上畫小工具預覽（近似）
 node tests/phone-script.test.js                             # 要貼到手機的檔案：語法、編碼、是不是最新版
 powershell -ExecutionPolicy Bypass -File pc\test-notify.ps1  # 續期視窗的安全設定
 powershell -ExecutionPolicy Bypass -File pc\test-retry.ps1   # 逾時、重試、不超過排程 5 分鐘上限
@@ -110,5 +124,6 @@ powershell -ExecutionPolicy Bypass -File pc\test-retry.ps1   # 逾時、重試�
 - **push.log 出現「agy 失敗」**：在終端機執行 `agy` 重新登入。
 - **push.log 出現「codex 失敗」**：在終端機執行 `codex login` 重新登入。
 - **push.log 出現「Google 登入過期」**：執行 `gemini-login.ps1`。
+- **push.log 出現「Muse 登入過期」**：執行 `muse-login.ps1`。
 - **push.log 出現「專用 Edge 沒有啟動」**：登入用的那個 Edge 視窗還開著，關掉就好。
 - **iOS 小工具更新頻率**由系統決定（通常 15～30 分鐘一次）。
