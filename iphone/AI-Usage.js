@@ -7,7 +7,9 @@
 //  注意：Gemini App（gemini.google.com）和 Antigravity CLI 的額度是分開計算的。
 //  電腦每 15 分鐘把各家用量上傳到私密 Gist，這裡只讀 Gist，手機不需要登入任何帳號。
 //
-//  ★ 自訂要顯示哪幾家：長按小工具 → 編輯小工具 → Parameter，照順序寫字母
+//  ★ 自訂要顯示哪幾家：點一下小工具（或在 Scriptable 裡按 ▶），在設定畫面點選，照點的順序排
+//    （也可以：長按小工具 → 編輯小工具 → Parameter，照順序寫字母；有寫 Parameter 的小工具以它為準）
+//  ★ 會自己更新：電腦發佈新版到同一個私密 Gist 後，小工具下次執行就換成新版，不用再貼
 //     c=Claude  g=Gemini  a=Antigravity  x=Codex  m=Muse（也可以寫名稱，例如 claude,muse）
 //    小尺寸：最多 2 家（預設 cg；只寫一個字母時，第二家換成它）
 //    中尺寸：最多 4 家，2×2，順序是 左上、右上、左下、右下（預設 cgxa）
@@ -19,7 +21,11 @@
 //   只看其中的 32 碼代號，GitHub 帳號改名也不用重貼。
 const FEED_URL = "";
 
-const STALE_MIN = 45;     // 資料超過這麼久沒更新 → 顯示「電腦離線」
+// 版本（年月日＋當天第幾版）。發佈新版時一定要調大，手機才會更新（tests/publish-widget.js 會檢查）
+const WIDGET_VERSION = 2026121101;
+const CODE_FILE = "AI-Usage.widget.js"; // Gist 裡的新版程式
+
+const STALE_MIN = 45;    // 資料超過這麼久沒更新 → 顯示「電腦離線」
 const EXPIRY_WARN_DAYS = 3; // Claude 登入剩幾天內開始提醒
 
 const C_CLAUDE = new Color("#D97757");
@@ -90,6 +96,7 @@ async function getFeed() {
     if (!f) throw new Error("nofile");
     const feed = parseFeed(f.truncated ? await fetchText(f.raw_url) : f.content);
     writeCache("feed", { feed, owner: g.owner && g.owner.login });
+    selfUpdate(g);
     return { feed, error: null };
   } catch (e) {
     firstErr = e.message || "network";
@@ -103,6 +110,49 @@ async function getFeed() {
     } catch (e) { /* 兩種都失敗，回報第一個錯誤 */ }
   }
   return { feed: cache ? cache.feed : null, error: firstErr };
+}
+
+// ------------------------------------------------------------
+//  自己更新：Gist 裡有更新版的程式，就覆蓋自己這個腳本（下次執行生效）
+// ------------------------------------------------------------
+let UPDATED_TO = null;
+function selfUpdate(g) {
+  try {
+    const f = g && g.files && g.files[CODE_FILE];
+    if (!f || f.truncated || typeof f.content !== "string") return;
+    const m = f.content.match(/^const WIDGET_VERSION = (\d+);$/m);
+    if (!m || Number(m[1]) <= WIDGET_VERSION) return; // 只會往新版更新
+    // 確認是完整的程式（最後一行是 Script.complete();），不是半截或別的東西
+    if (!/Script\.complete\(\);\s*$/.test(f.content) || !/^const FEED_URL = ".*";$/m.test(f.content)) return;
+    if (typeof module === "undefined" || !module.filename) return;
+    const code = f.content.replace(/^const FEED_URL = ".*";$/m, `const FEED_URL = ${JSON.stringify(FEED_URL)};`); // 保留自己的代號
+    const sfm = /Mobile Documents/.test(module.filename) ? FileManager.iCloud() : FileManager.local();
+    sfm.writeString(module.filename, code);
+    UPDATED_TO = Number(m[1]);
+  } catch (e) { /* 更新失敗就繼續用目前版本 */ }
+}
+
+// ------------------------------------------------------------
+//  手機上的設定：每種尺寸要顯示哪幾家（照點的順序）
+// ------------------------------------------------------------
+const PROVIDERS = [["c", "Claude"], ["g", "Gemini"], ["a", "Antigravity"], ["x", "Codex"], ["m", "Muse"]];
+const FAMILIES = [
+  ["medium", "中尺寸", 4, "cgxa"], ["small", "小尺寸", 2, "cg"], ["large", "大尺寸", 5, "cgaxm"],
+  ["accessoryRectangular", "鎖定畫面・長方形", 3, "cga"], ["accessoryInline", "鎖定畫面・單行", 5, "cga"],
+  ["accessoryCircular", "鎖定畫面・圓形", 1, "c"],
+];
+function readSettings() { return readCache("settings") || {}; }
+function savedLetters(family) {
+  const s = readSettings()[family];
+  return Array.isArray(s) ? s.filter((k) => PROVIDERS.some(([p]) => p === k)) : [];
+}
+// 參數 > 手機設定 > 預設
+function chooseLetters(family, param) {
+  const fromParam = paramLetters(param);
+  return fromParam.length ? fromParam : savedLetters(family);
+}
+function describeLetters(ks) {
+  return ks.map((k) => PROVIDERS.find(([p]) => p === k)[1]).join("、");
 }
 
 function parseClaude(feed) {
@@ -441,7 +491,7 @@ async function buildWidget(family, param) {
   const shortRows = (k) => (k === "c" ? pick(P.c.rows, ["5 小時", "每週"]) : k === "a" ? P.a.rows : P[k].rows.slice(0, 2));
   const firstRow = (k) => (P[k].first ? pick(P[k].rows, [P[k].first])[0] : null) || P[k].rows[0];
   const pct = (r) => (r ? r.used + "%" : "—");
-  const letters = paramLetters(param);
+  const letters = chooseLetters(family, param);
   const section = (stack, k, rows, width, compact) =>
     addSection(stack, P[k].name, P[k].color, rows, P[k].note.text, P[k].note.color, width, compact, P[k].err);
   const two = (k) => P[k].rows.slice(0, 2);
@@ -542,12 +592,78 @@ async function buildWidget(family, param) {
   return w;
 }
 
+// 選某一種尺寸要顯示哪幾家：點一下加入（排在最後），再點一下拿掉。每點一次就存好。
+async function pickProviders(family, label, max, def) {
+  const t = new UITable();
+  t.showSeparators = true;
+  let sel = savedLetters(family);
+  let msg = "";
+  const save = () => {
+    const s = readSettings();
+    if (sel.length) s[family] = sel; else delete s[family];
+    writeCache("settings", s);
+  };
+  const draw = () => {
+    t.removeAllRows();
+    const h = new UITableRow();
+    h.isHeader = true;
+    h.height = 88;
+    const pos = family === "medium" ? "順序：1 左上、2 右上、3 左下、4 右下。" : family === "large" ? "由上往下排。" : "";
+    h.addText(label, `最多 ${max} 家，照你點的順序排。${pos}\n點一下加入、再點一下拿掉，會自動存好。` + (msg ? "\n" + msg : ""));
+    t.addRow(h);
+    for (const [k, name] of PROVIDERS) {
+      const r = new UITableRow();
+      r.dismissOnSelect = false;
+      r.height = 48;
+      const i = sel.indexOf(k);
+      r.addText((i >= 0 ? `${i + 1}.  ` : "      ") + name);
+      const c = r.addText(i >= 0 ? "✓" : "");
+      c.rightAligned();
+      r.onSelect = () => {
+        msg = "";
+        if (i >= 0) sel.splice(i, 1);
+        else if (sel.length >= max) msg = `⚠︎ 已經選滿 ${max} 家，先點掉一家再加。`;
+        else sel.push(k);
+        save(); draw(); t.reload();
+      };
+      t.addRow(r);
+    }
+    const reset = new UITableRow();
+    reset.dismissOnSelect = false;
+    reset.height = 48;
+    reset.addText(`恢復預設（${describeLetters(def.split(""))}）`);
+    reset.onSelect = () => { sel = []; msg = ""; save(); draw(); t.reload(); };
+    t.addRow(reset);
+  };
+  draw();
+  await t.present();
+}
+
+// 點小工具或在 App 裡按 ▶：設定畫面
+async function settingsMenu() {
+  while (true) {
+    const a = new Alert();
+    a.title = "AI 額度小工具";
+    a.message = "要設定哪一種尺寸顯示哪幾家？\n（有在小工具 Parameter 寫字母的，以 Parameter 為準）" + (UPDATED_TO ? `\n\n已更新到新版 ${UPDATED_TO}，下次打開生效。` : "");
+    a.addAction("預覽中尺寸");
+    for (const [fam, label, , def] of FAMILIES) {
+      const cur = savedLetters(fam);
+      a.addAction(`${label}：${cur.length ? describeLetters(cur) : "預設（" + describeLetters(def.split("")) + "）"}`);
+    }
+    a.addCancelAction("完成");
+    const i = await a.presentSheet();
+    if (i === -1) return;
+    if (i === 0) { const w = await buildWidget("medium", ""); await w.presentMedium(); continue; }
+    const [fam, label, max, def] = FAMILIES[i - 1];
+    await pickProviders(fam, label, max, def);
+  }
+}
+
 if (config.runsInWidget) {
   const w = await buildWidget(config.widgetFamily || "medium", args.widgetParameter || "");
   Script.setWidget(w);
 } else {
-  // 在 App 內執行：顯示中尺寸預覽
-  const w = await buildWidget("medium", "");
-  await w.presentMedium();
+  await getFeed(); // 順便檢查有沒有新版
+  await settingsMenu();
 }
 Script.complete();

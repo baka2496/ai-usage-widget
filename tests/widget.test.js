@@ -38,9 +38,10 @@ function sampleFeed({ fetchedAgo = 0, expiresIn = 20 * D, gemini = true, geminiE
 const ORDER = (texts) => texts.filter((t) => ["Claude", "Gemini", "Antigravity", "Codex", "Muse"].includes(t));
 
 // routes: { "api": {code, body} , "raw:<owner>": {code, body} }
-function run({ feedUrl = GIST, routes = {}, cache = null, family = "medium", param = "" }) {
-  const store = {};
+function run({ feedUrl = GIST, routes = {}, cache = null, family = "medium", param = "", settings = null, files = {} }) {
+  const store = { ...files };
   if (cache) store["/d/ai-usage-widget/feed.json"] = JSON.stringify(cache);
+  if (settings) store["/d/ai-usage-widget/settings.json"] = JSON.stringify(settings);
   const requested = [];
   const texts = [];
   const mk = () => new Proxy({ children: [] }, {
@@ -76,7 +77,8 @@ function run({ feedUrl = GIST, routes = {}, cache = null, family = "medium", par
     Size: function () {}, Rect: function () {}, Point: function () {},
     Path: function () { this.addRoundedRect = () => {}; this.addLines = () => {}; },
     DrawContext: function () { return new Proxy({}, { get: (t, k) => (k in t ? t[k] : k === "getImage" ? () => ({}) : () => {}), set: (t, k, v) => ((t[k] = v), true) }); },
-    FileManager: { local: () => ({
+    module: { filename: SCRIPT_PATH },
+    FileManager: { iCloud: () => ({ writeString: (p, s) => { store[p] = s; } }), local: () => ({
       documentsDirectory: () => "/d", joinPath: (a, b) => a + "/" + b,
       fileExists: (p) => p in store || p === "/d/ai-usage-widget", createDirectory() {},
       readString: (p) => store[p], writeString: (p, s) => { store[p] = s; } }) },
@@ -88,10 +90,15 @@ function run({ feedUrl = GIST, routes = {}, cache = null, family = "medium", par
   vm.createContext(ctx);
   const code = SRC.replace(/const FEED_URL = ".*";/, `const FEED_URL = ${JSON.stringify(feedUrl)};`);
   return vm.runInContext("(async()=>{" + code + "\n})()", ctx).then(() => ({
-    texts, requested, cache: store["/d/ai-usage-widget/feed.json"] && JSON.parse(store["/d/ai-usage-widget/feed.json"]),
+    texts, requested, store, cache: store["/d/ai-usage-widget/feed.json"] && JSON.parse(store["/d/ai-usage-widget/feed.json"]),
   }));
 }
 
+const SCRIPT_PATH = "/var/mobile/Library/Mobile Documents/iCloud~dk~simonbs~Scriptable/Documents/AI Usage.js";
+// Gist 裡另外放一份新版程式（自動更新用）
+const apiWithCode = (feed, code) => ({ code: 200, body: { owner: { login: "newname" }, files: { "agy-usage.json": { truncated: false, content: JSON.stringify(feed) }, "AI-Usage.widget.js": { truncated: false, content: code } } } });
+const CUR_VER = Number(SRC.match(/^const WIDGET_VERSION = (\d+);$/m)[1]);
+const codeOf = (ver) => SRC.replace(/^const WIDGET_VERSION = \d+;$/m, `const WIDGET_VERSION = ${ver};`).replace(/^const FEED_URL = ".*";$/m, 'const FEED_URL = "ffffffffffffffffffffffffffffffff";');
 const apiOk = (feed) => ({ code: 200, body: { owner: { login: "newname" }, files: { "agy-usage.json": { truncated: false, content: JSON.stringify(feed) } } } });
 
 const cases = [
@@ -289,6 +296,39 @@ const cases = [
   ["選了 Muse 但電腦還沒設定：顯示說明，不顯示假的 0%", async () => {
     const r = await run({ param: "cgxm", routes: { api: apiOk(sampleFeed()) } });
     return r.texts.includes("電腦尚未上傳 Muse 資料") && !r.texts.includes("0%");
+  }],
+  ["手機設定：中尺寸選了 Muse、Claude、Gemini、Antigravity → 照點的順序排（2026-12-11 使用者要求能自己選）", async () => {
+    const r = await run({ settings: { medium: ["m", "c", "g", "a"] }, routes: { api: apiOk(sampleFeed({ muse: true })) } });
+    return ORDER(r.texts).join(",") === "Muse,Gemini,Claude,Antigravity";
+  }],
+  ["手機設定只影響那一種尺寸：設了中尺寸，小尺寸還是預設 Claude、Gemini", async () => {
+    const r = await run({ family: "small", settings: { medium: ["m", "c"] }, routes: { api: apiOk(sampleFeed({ muse: true })) } });
+    return ORDER(r.texts).join(",") === "Claude,Gemini";
+  }],
+  ["小工具有寫 Parameter 時以 Parameter 為準，不看手機設定", async () => {
+    const r = await run({ param: "cgxa", settings: { medium: ["m", "c"] }, routes: { api: apiOk(sampleFeed({ muse: true })) } });
+    return ORDER(r.texts).join(",") === "Claude,Codex,Gemini,Antigravity";
+  }],
+  ["手機設定檔壞掉或有奇怪的字：不會當掉，當成預設", async () => {
+    const r = await run({ settings: { medium: ["z", 3, null] }, routes: { api: apiOk(sampleFeed()) } });
+    return ORDER(r.texts).join(",") === "Claude,Codex,Gemini,Antigravity";
+  }],
+  ["自動更新：Gist 裡有新版 → 覆蓋手機上的腳本，而且保留手機自己的 Gist 代號", async () => {
+    const r = await run({ routes: { api: apiWithCode(sampleFeed(), codeOf(CUR_VER + 1)) } });
+    const w = r.store[SCRIPT_PATH];
+    return !!w && w.includes(`const WIDGET_VERSION = ${CUR_VER + 1};`) && w.includes(`const FEED_URL = "${GIST}";`) && !w.includes("ffffffff");
+  }],
+  ["自動更新：Gist 裡是同版或舊版 → 不動手機上的腳本", async () => {
+    const a = await run({ routes: { api: apiWithCode(sampleFeed(), codeOf(CUR_VER)) } });
+    const b = await run({ routes: { api: apiWithCode(sampleFeed(), codeOf(CUR_VER - 1)) } });
+    return !a.store[SCRIPT_PATH] && !b.store[SCRIPT_PATH];
+  }],
+  ["自動更新：Gist 裡的程式不完整（被截斷、缺結尾）→ 不更新，免得把小工具弄壞", async () => {
+    const full = codeOf(CUR_VER + 1); const half = full.slice(0, Math.floor(full.length * 0.8)); // 只收到前 80%
+    const a = await run({ routes: { api: apiWithCode(sampleFeed(), half) } });
+    const tr = apiWithCode(sampleFeed(), codeOf(CUR_VER + 1)); tr.body.files["AI-Usage.widget.js"].truncated = true;
+    const b = await run({ routes: { api: tr } });
+    return !a.store[SCRIPT_PATH] && !b.store[SCRIPT_PATH] && a.texts.includes("30%");
   }],
   ["所有尺寸都畫得出來（小/中/大/鎖定畫面三種）", async () => {
     for (const f of ["small", "medium", "large", "accessoryRectangular", "accessoryCircular", "accessoryInline"]) {

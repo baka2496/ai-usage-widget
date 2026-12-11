@@ -88,7 +88,9 @@ Google 沒有提供讀取 Gemini App 用量的官方介面。電腦用一個**�
 
 小工具上的「Gemini」就是 Gemini App 的額度。
 
-**自訂要顯示哪幾家**：長按小工具 → 編輯小工具 → Parameter，照順序寫字母：`c`＝Claude、`g`＝Gemini、`a`＝Antigravity、`x`＝Codex、`m`＝Muse（也可以寫名稱，例如 `claude, muse`）。每個小工具可以各寫各的。
+**自訂要顯示哪幾家（推薦）**：點一下小工具（或在 Scriptable 裡按 ▶）→ 選尺寸 → 依序點要顯示的幾家（照你點的順序排，再點一下拿掉，會自動存好）。每種尺寸各自設定，同尺寸的小工具都會套用。
+
+**單一個小工具要不一樣**：長按小工具 → 編輯小工具 → Parameter，照順序寫字母（有寫的話以它為準）：`c`＝Claude、`g`＝Gemini、`a`＝Antigravity、`x`＝Codex、`m`＝Muse（也可以寫名稱，例如 `claude, muse`）。每個小工具可以各寫各的。
 
 | 位置 | 預設顯示 | 自訂（Parameter 例子） |
 |---|---|---|
@@ -100,6 +102,16 @@ Google 沒有提供讀取 Gemini App 用量的官方介面。電腦用一個**�
 | 鎖定畫面・單行 | `C 16% · G 0% · A 22%`（Codex 是 `Cx`、Muse 是 `M`） | `cgm`；太多家會被 iPhone 切掉，建議 3 家以內 |
 
 數字都是**已使用 %**，70% 以上變黃、90% 以上變紅。
+
+### 自動更新
+
+手機上的小工具每次讀 Gist 時，會順便看 Gist 裡的 `AI-Usage.widget.js` 有沒有比較新的版本（`WIDGET_VERSION`），有就覆蓋自己，下次執行生效，不用再手動貼。發佈新版：
+
+```bash
+node tests/publish-widget.js   # 先跑測試、檢查版本號有調大，才上傳到 Gist
+```
+
+只會往新版更新；Gist 裡的程式不完整（沒有以 `Script.complete();` 結尾）時不會更新。
 
 ## 疑難排解
 
