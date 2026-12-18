@@ -11,6 +11,7 @@ const path = require("path");
 
 const URL_USAGE = "https://gemini.google.com/usage";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const EDGE_START_MS = 60000;
 
 // ---------- 解析（純函式，有自動測試） ----------
 
@@ -96,7 +97,8 @@ function cdp(wsUrl) {
   return { ready, send, close: () => ws.close() };
 }
 
-async function pageText(edge, profile, timeoutMs = 45000) {
+// 頁面最多等 75 秒：電腦 CPU 100% 時 45 秒內頁面還是空白（2026-12-19）
+async function pageText(edge, profile, timeoutMs = 75000) {
   try { fs.unlinkSync(path.join(profile, "DevToolsActivePort")); } catch {}
   const proc = spawn(edge, [
     "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
@@ -104,7 +106,8 @@ async function pageText(edge, profile, timeoutMs = 45000) {
   ], { stdio: "ignore", windowsHide: true });
   let port = null;
   try {
-    port = await waitPort(profile, 20000);
+    // 電腦 CPU 100% 時 Edge 要 20 秒以上才開得起來（2026-12-19「專用 Edge 沒有啟動」），等到 60 秒
+    port = await waitPort(profile, EDGE_START_MS);
     const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     const page = list.find((t) => t.type === "page");
     if (!page) throw new Error("找不到 Edge 分頁");

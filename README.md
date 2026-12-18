@@ -115,6 +115,19 @@ node tests/publish-widget.js   # 先跑測試、檢查版本號有調大，才�
 
 ## 疑難排解
 
+### 電腦很忙時（CPU 100%）Claude、Gemini 一直不更新
+
+2026-12-19 凌晨：電腦開了三十幾個 Claude Code 工作階段（每個再帶 telegram、agentcad 小程式），CPU 一直 100%。
+`claude.exe -p /usage` 要 711 秒才回答，看不見的 Edge 連 Gemini 頁面都畫不出來，工作排程 5 分鐘到了就把整次砍掉，什麼都沒上傳。現在：
+
+- **Claude 改成直接問額度 API**（用這台電腦上 Claude Code 的登入，跟 `/usage` 同一份資料），電腦再忙也只要幾秒；API 不行才改用 claude.exe。
+- 排程改成**一般優先權**（原本「低於一般」，CPU 滿載時幾乎分不到 CPU），程式自己也會調高。
+- 整次一定在 5 分鐘內結束：每一家能等多久會扣掉已經用掉的時間，來不及的就跳過、沿用上次資料（記錄寫「電腦太忙，這次沒時間讀」）。順序是 Claude → Gemini → Antigravity → Codex → Muse。
+- 同時只會有一份在跑（上一份還沒結束，新的一份寫 `SKIP` 跳過）。
+- `push.log` 每行最後會寫每一家花幾秒，例如 `[247 秒：claude 16、gemini 154、…]`。
+
+Gemini 要開 Edge 讀網頁，CPU 滿載時還是可能讀不到；關掉用不到的 Claude Code 工作階段就會恢復。
+
 - **每一家都顯示「讀取失敗」**：手機讀不到 Gist（網路斷了、代號貼錯、GitHub 暫時限制）。電腦那邊可能是正常的。
 - **只有其中一家顯示「讀取失敗 · X前」**：電腦有在上傳，但那一家讀不到（沿用 X 前的數字）。看 `push.log` 的「… 失敗」那行；Claude 讀不懂時，原始輸出會存在 `%USERPROFILE%\ai-usage-widget\claude-usage-fail.txt`。
 - **顯示「電腦離線」**：手機讀得到 Gist，但電腦超過 45 分鐘沒上傳：電腦關機、睡眠，或排程失敗。看 `push.log`。

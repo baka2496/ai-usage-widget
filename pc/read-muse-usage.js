@@ -12,6 +12,7 @@ const path = require("path");
 
 const URL_HOME = "https://muse.ai/";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const EDGE_START_MS = 60000;
 
 // ---------- 解析（純函式，有自動測試） ----------
 
@@ -102,7 +103,8 @@ async function settingsText(edge, profile, timeoutMs = 45000) {
   ], { stdio: "ignore", windowsHide: true });
   let port = null;
   try {
-    port = await waitPort(profile, 20000);
+    // 電腦 CPU 100% 時 Edge 要 20 秒以上才開得起來（2026-12-19「專用 Edge 沒有啟動」），等到 60 秒
+    port = await waitPort(profile, EDGE_START_MS);
     const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     const page = list.find((t) => t.type === "page");
     if (!page) throw new Error("找不到 Edge 分頁");

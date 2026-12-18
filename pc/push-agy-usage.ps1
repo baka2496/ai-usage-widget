@@ -32,7 +32,7 @@ function Get-UsageCommand($kind, $cfg, $dir) {
 }
 
 # 執行程式，最多等 $JOB_TIMEOUT 秒；逾時就連同它開的子程式一起結束。回傳標準輸出（文字），逾時回傳 $null
-function Invoke-UsageCommand($cmd) {
+function Invoke-UsageCommand($cmd, $timeoutSec = $JOB_TIMEOUT) {
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = $cmd.exe
     $psi.Arguments = $cmd.args
@@ -47,8 +47,18 @@ function Invoke-UsageCommand($cmd) {
     $p = [Diagnostics.Process]::Start($psi)
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $null = $p.StandardError.ReadToEndAsync()   # 不讀的話錯誤訊息塞滿時程式會卡住
-    if (-not $p.WaitForExit($JOB_TIMEOUT * 1000)) {
-        & taskkill.exe /T /F /PID $p.Id 2>&1 | Out-Null
+    if (-not $p.WaitForExit([int]($timeoutSec * 1000))) {
+        # 結束失敗（例如「處理程序無法終止」）不能讓整次執行中斷、什麼都沒上傳（2026-12-18 20:50、12-19 01:10 發生過）
+        # taskkill 自己在電腦很忙時也可能要很久：最多等 10 秒，不能吃掉上傳的時間
+        try {
+            $ErrorActionPreference = 'Continue'
+            $k = New-Object Diagnostics.ProcessStartInfo 'taskkill.exe', "/T /F /PID $($p.Id)"
+            $k.UseShellExecute = $false; $k.CreateNoWindow = $true
+            $k.RedirectStandardOutput = $true; $k.RedirectStandardError = $true
+            $kp = [Diagnostics.Process]::Start($k)
+            $null = $kp.WaitForExit(10000)
+            try { $p.Kill() } catch {}
+        } catch {}
         return $null
     }
     $p.WaitForExit()
@@ -58,9 +68,17 @@ function Invoke-UsageCommand($cmd) {
 $JOB_NAME = @{ agy = 'agy.exe'; claude = 'claude.exe'; gemini = 'Gemini 用量頁'; codex = 'Codex'; muse = 'Muse 設定頁' }
 
 # 讀一家：回傳 @{ value; error }
-function Invoke-Usage($kind, $cfg, $dir) {
-    $raw = Invoke-UsageCommand (Get-UsageCommand $kind $cfg $dir)
-    if ($null -eq $raw) { return @{ value = $null; error = "$($JOB_NAME[$kind]) 超過 $JOB_TIMEOUT 秒沒有回應" } }
+function Invoke-Usage($kind, $cfg, $dir, $timeoutSec = $JOB_TIMEOUT) {
+    if ($timeoutSec -le 0) { return @{ value = $null; error = $NO_TIME } }
+    if ($kind -eq 'claude') {
+        $t0 = Get-Date
+        try { return @{ value = (Invoke-ClaudeApi $timeoutSec); error = $null; via = 'api' } }
+        catch { $script:claudeApiErr = $_.Exception.Message }
+        $timeoutSec -= ((Get-Date) - $t0).TotalSeconds
+        if ($timeoutSec -lt 15) { return @{ value = $null; error = "額度 API 失敗（$script:claudeApiErr），也沒時間改用 claude.exe" } }
+    }
+    $raw = Invoke-UsageCommand (Get-UsageCommand $kind $cfg $dir) $timeoutSec
+    if ($null -eq $raw) { return @{ value = $null; error = "$($JOB_NAME[$kind]) 超過 $([int]$timeoutSec) 秒沒有回應" } }
     try {
         $v = switch ($kind) {
             'agy'    { Get-AgyUsage (ConvertFrom-CliJson $raw) }
@@ -78,11 +96,27 @@ function ConvertFrom-CliJson($raw) {
 }
 
 # 登入過期這類錯誤再試也沒用，其他（逾時、讀不懂）再試一次
-function Test-Retryable($msg) { return -not ($msg -match '登入|沒有設定') }
+function Test-Retryable($msg) { return -not ($msg -match '登入|沒有設定|沒時間') }
 
 # 工作排程 5 分鐘（300 秒）會強制結束；重試最多 $JOB_TIMEOUT 秒，再留 60 秒給上傳 Gist
 $TASK_LIMIT = 300
-function Test-RetryBudget($elapsedSec) { return ($elapsedSec + $JOB_TIMEOUT + 60) -le $TASK_LIMIT }
+function Test-RetryBudget($elapsedSec) { return ($elapsedSec + $JOB_TIMEOUT + $KILL_RESERVE + 60) -le $TASK_LIMIT }
+
+# 第一輪每一家能等多久：最多 $JOB_TIMEOUT 秒，但整次加起來一定要留 60 秒上傳。
+# 2026-12-19 01:35、01:47：電腦 CPU 100%，五家各等 90 秒加起來超過 5 分鐘，排程把整次砍掉，
+# 連已經讀到的 Claude、Gemini 都沒上傳，手機就一直停在舊資料。剩不到 15 秒就跳過，沿用上次資料。
+# 逾時後結束程式：taskkill 最多等 10 秒，但電腦很忙時光啟動 taskkill 也要好幾秒（實測 18～24 秒），保留 30 秒
+$KILL_RESERVE = 30
+$NO_TIME = '電腦太忙，這次沒時間讀（沿用上次資料）'
+# Gemini 要開一個看不見的 Edge 讀網頁，電腦很忙時要 100 秒以上（2026-12-19 實測 >90 秒）。
+# Claude 改用額度 API 只要幾秒，省下的時間給 Gemini 多等一點。
+$KIND_TIMEOUT = @{ gemini = 180 }
+function Get-StepTimeout($elapsedSec, $kind = $null) {
+    $left = $TASK_LIMIT - 60 - $KILL_RESERVE - $elapsedSec
+    if ($left -lt 15) { return 0 }
+    $max = if ($kind -and $KIND_TIMEOUT.ContainsKey($kind)) { $KIND_TIMEOUT[$kind] } else { $JOB_TIMEOUT }
+    return [Math]::Min($max, $left)
+}
 
 # ---------- Antigravity ----------
 function Get-AgyUsage($j) {
@@ -126,6 +160,49 @@ function Convert-ClaudeReset($text, $tz) {
     $dt = New-Object DateTimeOffset ($now.Year, $mon, $day, $h, $min, 0, $offset)
     if ($dt -lt $now.AddDays(-2)) { $dt = $dt.AddYears(1) }
     return $dt.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')
+}
+
+# ---------- Claude：先直接問額度 API（2 秒），不行才啟動 claude.exe ----------
+# 2026-12-19：電腦開了三十幾個 Claude Code 工作階段、CPU 100%，claude.exe -p /usage 要 711 秒（約 12 分鐘）才回答，
+# 工作排程只有 5 分鐘，Claude 額度就一直沒更新。改成用這台電腦上 Claude Code 自己的登入，直接問 Anthropic 的額度 API：
+# 跟 /usage 拿的是同一份資料，不用啟動 claude.exe，電腦再忙也只要幾秒。登入只在這裡讀，不另外存、不上傳。
+$CLAUDE_CRED = Join-Path $env:USERPROFILE '.claude\.credentials.json'
+function ConvertTo-UtcText($v) {
+    if (-not $v) { return $null }
+    if ($v -is [DateTime]) { return $v.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    return [DateTimeOffset]::Parse([string]$v, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')
+}
+# 額度 API 的回應 → 跟 /usage 一樣的列（kind、model、used、reset）
+function Get-ClaudeApiRows($j) {
+    $rows = @()
+    foreach ($l in @($j.limits)) {
+        if (-not $l -or $null -eq $l.percent) { continue }
+        $kind = if ($l.kind -eq 'session' -or $l.kind -eq 'weekly_all') { [string]$l.kind } elseif ($l.group -eq 'weekly') { 'weekly_model' } else { continue }
+        $rows += [ordered]@{
+            kind  = $kind
+            model = $(if ($kind -eq 'weekly_model') { $(if ($l.scope) { [string]$l.scope } else { [string]$l.kind }) } else { $null })
+            used  = [double]$l.percent
+            reset = (ConvertTo-UtcText $l.resets_at)
+        }
+    }
+    # 舊格式（沒有 limits 時）：five_hour / seven_day
+    if ($rows.Count -eq 0) {
+        foreach ($p in @(@('five_hour', 'session'), @('seven_day', 'weekly_all'))) {
+            $w = $j.($p[0])
+            if ($w -and $null -ne $w.utilization) { $rows += [ordered]@{ kind = $p[1]; model = $null; used = [double]$w.utilization; reset = (ConvertTo-UtcText $w.resets_at) } }
+        }
+    }
+    if ($rows.Count -eq 0) { throw '額度 API 的回應裡沒有 Claude 額度' }
+    return , $rows
+}
+function Invoke-ClaudeApi($timeoutSec) {
+    if (-not (Test-Path $CLAUDE_CRED)) { throw '找不到 Claude Code 的登入檔' }
+    $o = (Get-Content $CLAUDE_CRED -Raw -Encoding UTF8 | ConvertFrom-Json).claudeAiOauth
+    if (-not $o -or -not $o.accessToken) { throw 'Claude Code 登入檔裡沒有登入資料' }
+    if ($o.expiresAt -and [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$o.expiresAt) -lt [DateTimeOffset]::UtcNow.AddMinutes(1)) { throw 'Claude Code 的登入暫時過期（開著的 Claude Code 會自己更新）' }
+    $r = Invoke-RestMethod -Uri 'https://api.anthropic.com/api/oauth/usage' -TimeoutSec ([int][Math]::Max(5, [Math]::Min(30, $timeoutSec))) -Headers @{
+        Authorization = "Bearer $($o.accessToken)"; 'anthropic-beta' = 'oauth-2025-04-20'; 'User-Agent' = 'ai-usage-widget' }
+    return Get-ClaudeApiRows $r
 }
 
 function Get-ClaudeUsage($j) {
@@ -201,7 +278,20 @@ function Get-MuseUsage($raw) {
 # ---------- 主程式 ----------
 # 被測試程式用「. 檔名」載入時只載入函式，不執行（pc\test-retry.ps1）
 if ($MyInvocation.InvocationName -eq '.') { return }
-$startedAt = Get-Date
+# 從 PowerShell 啟動那一刻開始算（電腦很忙時光啟動 PowerShell 就要好幾十秒，那也算在排程的 5 分鐘裡）
+$startedAt = try { (Get-Process -Id $PID).StartTime } catch { Get-Date }
+# 工作排程預設用「低於一般」優先權執行，電腦 CPU 100% 時幾乎分不到 CPU（2026-12-19 一次跑 13 分鐘）。
+# 改成一般優先權；之後開的 claude.exe、Edge 也會跟著用一般優先權。
+try { (Get-Process -Id $PID).PriorityClass = 'Normal' } catch {}
+$script:timing = @()
+
+# 同一時間只能有一份在跑。工作排程 5 分鐘到時只會結束外層的 wscript，裡面的 PowerShell 會繼續跑；
+# 2026-12-19 凌晨同時有 3 份在跑，搶同一個 Edge、讓電腦更忙，結果每一份都逾時、都沒上傳。
+$lock = New-Object Threading.Mutex($false, 'Global\AiUsageWidgetPush')
+$got = $false
+try { $got = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $got = $true }   # 上一份被強制結束：鎖算是我們的
+if (-not $got) { Write-Log 'SKIP 上一次還在跑，這次跳過（電腦很忙）'; exit 0 }
+
 try {
     $cfg = Get-Content (Join-Path $here 'config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $probeDir = Join-Path $here 'probe'
@@ -209,11 +299,14 @@ try {
     $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 
     $script:claudeExpires = $null
+    $script:claudeApiErr = $null
     $res = @{}
-    $kinds = @('agy')
+    # 順序＝重要性：時間不夠時，排後面的先被跳過（Claude、Gemini 最常看）
+    $kinds = @()
     if ($cfg.claude_path) { $kinds += 'claude' } else { $res['claude'] = @{ value = $null; error = '沒有設定 claude_path' } }
     if ($cfg.node_path -and $cfg.edge_path -and $cfg.gemini_profile -and (Test-Path $cfg.gemini_profile)) { $kinds += 'gemini' }
     else { $res['gemini'] = @{ value = $null; error = '沒有設定 Gemini App（執行 gemini-login.ps1）' } }
+    $kinds += 'agy'
     if ($cfg.node_path -and $cfg.codex_js -and (Test-Path $cfg.codex_js)) { $kinds += 'codex' }
     else { $res['codex'] = @{ value = $null; error = '沒有設定 Codex（重跑 install.ps1）' } }
     # Muse 跟 Gemini 共用專用 Edge；登入過才讀（有 muse_enabled 或執行過 muse-login.ps1）
@@ -222,7 +315,13 @@ try {
 
     # 一家一家讀（電腦很忙時同時跑好幾個反而更慢）
     $round1 = @{}
-    foreach ($k in $kinds) { $round1[$k] = Invoke-Usage $k $cfg $probeDir }
+    # 記下每一家花幾秒，寫進 push.log，下次出問題才知道卡在哪
+    $script:timing = @()
+    foreach ($k in $kinds) {
+        $t0 = Get-Date
+        $round1[$k] = Invoke-Usage $k $cfg $probeDir (Get-StepTimeout ((Get-Date) - $startedAt).TotalSeconds $k)
+        $script:timing += "$k $([int]((Get-Date) - $t0).TotalSeconds)"
+    }
     $retried = @()
     foreach ($k in $kinds) {
         $res[$k] = $round1[$k]
@@ -287,8 +386,17 @@ try {
     $json = $payload | ConvertTo-Json -Depth 8 -Compress
     [IO.File]::WriteAllText($outFile, $json, (New-Object Text.UTF8Encoding $false))
 
-    & $cfg.gh_path gist edit $cfg.gist_id --filename 'agy-usage.json' $outFile
-    if ($LASTEXITCODE -ne 0) { throw "gh gist edit 失敗 (exit $LASTEXITCODE)" }
+    # 上傳失敗再試一次（2026-12-19 03:47 電腦很忙時失敗一次，手動重傳就成功）；失敗原因寫進 push.log
+    $ghOut = ''
+    foreach ($try in 1, 2) {
+        $ErrorActionPreference = 'Continue'
+        $ghOut = ((& $cfg.gh_path gist edit $cfg.gist_id --filename 'agy-usage.json' $outFile 2>&1) | ForEach-Object { "$_" }) -join ' '   # 只留訊息本身，記錄保持一行
+        $ghExit = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($ghExit -eq 0) { break }
+        if ($try -eq 1 -and ((Get-Date) - $startedAt).TotalSeconds -gt ($TASK_LIMIT - 30)) { break }
+    }
+    if ($ghExit -ne 0) { throw "gh gist edit 失敗 (exit $ghExit)：$ghOut" }
 
     $status = 'OK'
     if ($expires) {
@@ -308,8 +416,9 @@ try {
     if ($codexErr) { $status += " (codex 失敗: $codexErr)" }
     if ($muse) { $status += " muse 每週 $($muse.rows[0].used)%" }
     if ($museOn -and $museErr) { $status += " (muse 失敗: $museErr)" }
+    if ($script:claudeApiErr) { $status += " (claude 額度 API 失敗，改用 claude.exe：$script:claudeApiErr)" }
     foreach ($k in $retried) { $status += " (${k} 重試後成功，第一次：$($round1[$k].error))" }
-    $status += " [$([int]((Get-Date) - $startedAt).TotalSeconds) 秒]"
+    $status += " [$([int]((Get-Date) - $startedAt).TotalSeconds) 秒：$($script:timing -join '、')]"
     Write-Log $status
 
     # Claude 登入剩 3 天內（或已過期）：另開一個程序跳出續期視窗，不卡住這次排程
@@ -319,6 +428,6 @@ try {
             '-Expires', $expires)
     }
 } catch {
-    Write-Log ('ERROR ' + $_.Exception.Message)
+    Write-Log ('ERROR ' + $_.Exception.Message + " [$([int]((Get-Date) - $startedAt).TotalSeconds) 秒：$($script:timing -join '、')]")
     exit 1
 }

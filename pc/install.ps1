@@ -78,7 +78,9 @@ $action   = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"' + (Joi
 $repeat   = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 15)
 $logon    = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-            -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
+            -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew -Priority 4
+# -Priority 4＝一般優先權。預設 7 是「低於一般」：電腦 CPU 100% 時，它和它開的 claude.exe、Edge 幾乎分不到 CPU，
+# 2026-12-19 一次執行跑了 13 分鐘還沒結束，手機上的 Claude、Gemini 一直沒更新。
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $repeat, $logon -Settings $settings `
     -Description '每 15 分鐘把 Antigravity CLI 額度上傳到 Gist，給 iPhone 小工具用' -Force | Out-Null
 
