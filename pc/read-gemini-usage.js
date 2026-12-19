@@ -5,13 +5,9 @@
 //       透過本機除錯埠讀出頁面上的文字，再找出「目前用量」「每週上限」。
 // 這不是 Google 官方介面：Google 改版時，可能要更新 parseUsage()。
 "use strict";
-const { spawn } = require("child_process");
-const fs = require("fs");
-const path = require("path");
+const { sleep, openPage, withEdge } = require("./edge-lib.js");
 
 const URL_USAGE = "https://gemini.google.com/usage";
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const EDGE_START_MS = 60000;
 
 // ---------- 解析（純函式，有自動測試） ----------
 
@@ -74,86 +70,42 @@ function parseUsage(text, now = new Date()) {
 
 // ---------- 讀頁面 ----------
 
-async function waitPort(profile, ms) {
-  const f = path.join(profile, "DevToolsActivePort");
-  const end = Date.now() + ms;
+// 在已經開好的分頁（cdp 連線 c）讀用量頁文字。頁面最多等 75 秒：電腦 CPU 100% 時 45 秒內頁面還是空白（2026-12-19）
+async function readGeminiPage(c, timeoutMs = 75000) {
+  await c.send("Page.navigate", { url: URL_USAGE });
+  const end = Date.now() + timeoutMs;
+  let text = "", href = "";
   while (Date.now() < end) {
-    try { const port = fs.readFileSync(f, "utf8").split(/\r?\n/)[0].trim(); if (port) return port; } catch {}
-    await sleep(300);
+    await sleep(1500);
+    const r = await c.send("Runtime.evaluate", { expression: "JSON.stringify([location.href, document.body ? document.body.innerText : ''])", returnByValue: true });
+    try { [href, text] = JSON.parse(r.result.result.value); } catch { continue; }
+    if (/accounts\.google\.com/.test(href)) break; // 被導去登入頁
+    const u = parseUsage(text);
+    if (u && u.current && u.weekly) break;
   }
-  throw new Error("專用 Edge 沒有啟動（登入用的視窗還開著的話，關掉就好）");
+  return { href, text };
 }
 
-function cdp(wsUrl) {
-  const ws = new WebSocket(wsUrl);
-  let id = 0;
-  const pending = new Map();
-  ws.onmessage = (ev) => {
-    const m = JSON.parse(ev.data);
-    if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
-  };
-  const ready = new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("連不上 Edge 除錯埠")); });
-  const send = (method, params = {}) => new Promise((res) => { const i = ++id; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
-  return { ready, send, close: () => ws.close() };
+// 頁面文字 → 輸出的結果（ok / login / parse）
+function geminiResult({ href, text }) {
+  const u = parseUsage(text);
+  if (u) return { ok: true, current: u.current || null, weekly: u.weekly || null };
+  const needLogin = /accounts\.google\.com/.test(href) || /(^|\n)(登入|Sign in)(\n|$)/.test(text);
+  if (needLogin) return { ok: false, error: "login" };
+  // 頁面一直是空白＝電腦太忙、頁面還沒畫出來，不是 Google 改版
+  if (!String(text || "").trim()) return { ok: false, error: "slow" };
+  return { ok: false, error: "parse" };
 }
 
-// 頁面最多等 75 秒：電腦 CPU 100% 時 45 秒內頁面還是空白（2026-12-19）
-async function pageText(edge, profile, timeoutMs = 75000) {
-  try { fs.unlinkSync(path.join(profile, "DevToolsActivePort")); } catch {}
-  const proc = spawn(edge, [
-    "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-    `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank",
-  ], { stdio: "ignore", windowsHide: true });
-  let port = null;
-  try {
-    // 電腦 CPU 100% 時 Edge 要 20 秒以上才開得起來（2026-12-19「專用 Edge 沒有啟動」），等到 60 秒
-    port = await waitPort(profile, EDGE_START_MS);
-    const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-    const page = list.find((t) => t.type === "page");
-    if (!page) throw new Error("找不到 Edge 分頁");
-    const c = cdp(page.webSocketDebuggerUrl);
-    await c.ready;
-    await c.send("Page.navigate", { url: URL_USAGE });
-    const end = Date.now() + timeoutMs;
-    let text = "", href = "";
-    while (Date.now() < end) {
-      await sleep(1500);
-      const r = await c.send("Runtime.evaluate", { expression: "JSON.stringify([location.href, document.body ? document.body.innerText : ''])", returnByValue: true });
-      try { [href, text] = JSON.parse(r.result.result.value); } catch { continue; }
-      if (/accounts\.google\.com/.test(href)) break; // 被導去登入頁
-      const u = parseUsage(text);
-      if (u && u.current && u.weekly) break;
-    }
-    c.close();
-    return { href, text };
-  } finally {
-    if (port) await closeBrowser(port, proc); else { try { proc.kill(); } catch {} }
-  }
-}
-
-// 關掉整個背景 Edge。只結束啟動的那個程序不夠：Edge 會交給別的程序，
-// 每次都留下約 13 個在背景吃記憶體（2026-12-11 發現）
-async function closeBrowser(port, proc) {
-  try {
-    const v = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-    const b = cdp(v.webSocketDebuggerUrl);
-    await b.ready;
-    await Promise.race([b.send("Browser.close"), sleep(3000)]);
-    b.close();
-  } catch {}
-  try { proc.kill(); } catch {}
-}
-
-module.exports = { parseUsage, parseReset };
+module.exports = { parseUsage, parseReset, readGeminiPage, geminiResult };
 
 if (require.main === module) {
   const [, , edge, profile, flag] = process.argv;
-  (async () => {
-    const { href, text } = await pageText(edge, profile);
-    if (flag === "--text") { console.log(href + "\n----\n" + text); return; }
-    const u = parseUsage(text);
-    if (u) { console.log(JSON.stringify({ ok: true, current: u.current || null, weekly: u.weekly || null })); return; }
-    const needLogin = /accounts\.google\.com/.test(href) || /(^|\n)(登入|Sign in)(\n|$)/.test(text);
-    console.log(JSON.stringify({ ok: false, error: needLogin ? "login" : "parse" }));
-  })().catch((e) => { console.log(JSON.stringify({ ok: false, error: e.message })); process.exitCode = 0; });
+  withEdge(edge, profile, async (port) => {
+    const c = await openPage(port);
+    try { return await readGeminiPage(c); } finally { c.close(); }
+  }).then((page) => {
+    if (flag === "--text") { console.log(page.href + "\n----\n" + page.text); return; }
+    console.log(JSON.stringify(geminiResult(page)));
+  }).catch((e) => { console.log(JSON.stringify({ ok: false, error: e.message })); process.exitCode = 0; });
 }

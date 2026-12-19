@@ -22,10 +22,11 @@
 const FEED_URL = "";
 
 // 版本（年月日＋當天第幾版）。發佈新版時一定要調大，手機才會更新（tests/publish-widget.js 會檢查）
-const WIDGET_VERSION = 2026121102;
+const WIDGET_VERSION = 2026121901;
 const CODE_FILE = "AI-Usage.widget.js"; // Gist 裡的新版程式
 
 const STALE_MIN = 45;    // 資料超過這麼久沒更新 → 顯示「電腦離線」
+const GRACE_MIN = 35;    // 只漏讀一次（資料 35 分鐘內）不顯示 ⚠：電腦每 15 分鐘讀一次，偶爾一次太忙沒讀到很正常
 const EXPIRY_WARN_DAYS = 3; // Claude 登入剩幾天內開始提醒
 
 const C_CLAUDE = new Color("#D97757");
@@ -439,7 +440,8 @@ function sourceNote(at, srcError, netError) {
     const pcAlive = FEED_AT && Date.now() - FEED_AT <= STALE_MIN * 60e3;
     return { text: (pcAlive ? "讀取失敗 · " : "電腦離線 · ") + agoText(at), color: C_WARN };
   }
-  if (srcError) return { text: "⚠︎ " + agoText(at), color: C_WARN };
+  // 2026-12-19：Muse 只有一次沒讀到（資料 20 分鐘前）就顯示「⚠ 20分前」，看起來像壞掉。現在超過 35 分鐘（連續漏讀）才提醒
+  if (srcError && Date.now() - at > GRACE_MIN * 60e3) return { text: "⚠︎ " + agoText(at), color: C_WARN };
   return { text: agoText(at), color: C_SUB };
 }
 

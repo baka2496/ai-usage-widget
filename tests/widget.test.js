@@ -122,6 +122,18 @@ const cases = [
     const r = await run({ routes: { api: { code: 403, body: "{}" }, "raw:newname": { code: 200, body: sampleFeed() } }, cache: { feed: sampleFeed({ fetchedAgo: 2 * H }), owner: "newname" } });
     return r.texts.includes("剛剛") && !r.texts.some((t) => /失敗|離線/.test(t));
   }],
+  ["只漏讀一次（Muse 20 分鐘前的資料、這次逾時）：只顯示「20分前」，不顯示 ⚠（2026-12-19 使用者截圖）", async () => {
+    const f = sampleFeed({ muse: true, museError: "Muse 設定頁 超過 67 秒沒有回應" });
+    f.muse.fetched_at = iso(-20 * 60e3);
+    const r = await run({ family: "large", routes: { api: apiOk(f) } });
+    return r.texts.includes("20分前") && !r.texts.some((x) => x.includes("⚠"));
+  }],
+  ["連續漏讀（40 分鐘沒讀到）：顯示 ⚠ 40分前", async () => {
+    const f = sampleFeed({ muse: true, museError: "Muse 設定頁 超過 67 秒沒有回應" });
+    f.muse.fetched_at = iso(-40 * 60e3);
+    const r = await run({ family: "large", routes: { api: apiOk(f) } });
+    return r.texts.some((x) => x === "⚠︎ 40分前");
+  }],
   ["讀不到但有舊資料：顯示「讀取失敗」，不能誤顯示「電腦離線」", async () => {
     const r = await run({ routes: { api: { code: 404, body: "{}" } }, cache: { feed: sampleFeed({ fetchedAgo: 6 * H }) } });
     return r.texts.some((t) => t.startsWith("讀取失敗 · 6時前")) && !r.texts.some((t) => t.includes("電腦離線"));

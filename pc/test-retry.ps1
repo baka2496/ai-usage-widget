@@ -114,11 +114,33 @@ Check '上傳程式一開始就把自己調成一般優先權（排程預設低�
 Check '時間從 PowerShell 啟動那一刻算' ($src -match '\$startedAt = try \{ \(Get-Process -Id \$PID\)\.StartTime')
 $inst = Get-Content (Join-Path $PSScriptRoot 'install.ps1') -Raw -Encoding UTF8
 Check '安裝程式把排程設成一般優先權（-Priority 4）' ($inst -match '-Priority 4')
+Check '安裝程式會複製 edge-lib.js、read-edge-usage.js' ($inst -match "'edge-lib\.js'" -and $inst -match "'read-edge-usage\.js'")
 
 Check 'Gist 上傳失敗會再試一次，並把原因寫進記錄' ($src -match 'foreach \(\$try in 1, 2\)' -and $src -match 'gh gist edit 失敗 \(exit \$ghExit\)：\$ghOut')
-foreach ($r in 'read-gemini-usage.js', 'read-muse-usage.js') {
-    $js = Get-Content (Join-Path $PSScriptRoot $r) -Raw -Encoding UTF8
-    Check "$r 等 Edge 啟動 60 秒（電腦忙時 20 秒不夠）" ($js -match 'const EDGE_START_MS = 60000;' -and $js -match 'waitPort\(profile, EDGE_START_MS\)')
-}
+$lib = Get-Content (Join-Path $PSScriptRoot 'edge-lib.js') -Raw -Encoding UTF8
+Check 'Edge 啟動等 60 秒（電腦忙時 20 秒不夠），Gemini、Muse 共用' ($lib -match 'const EDGE_START_MS = 60000;' -and $lib -match 'waitPort\(profile, EDGE_START_MS\)')
+
+# ---------- 同時讀（2026-12-19 21:06：一家一家讀，Muse 排後面沒時間 → 手機 ⚠）----------
+$JOB_TIMEOUT = 60
+$t0 = Get-Date
+$hs = @(1..3 | ForEach-Object { Start-UsageCommand (Fake 6 "p$_") })
+$outs = @($hs | ForEach-Object { Wait-UsageCommand $_ 60 })
+$sec = ((Get-Date) - $t0).TotalSeconds
+Check "三個各要 6 秒的程式同時跑 → 不到 15 秒全部讀完（一個一個跑要 18 秒以上；實際 $([math]::Round($sec,1)) 秒）" (($outs -join ',') -eq 'p1,p2,p3' -and $sec -lt 15)
+$JOB_TIMEOUT = 90
+$edgeJson = '{"gemini":{"ok":true,"current":{"used":0,"reset":"2026-12-19T16:28:00Z"},"weekly":{"used":9,"reset":"2026-12-22T12:28:00Z"}},"muse":{"ok":true,"plan":"免費方案","weekly":{"used":1,"reset":"2026-12-23T16:00:00Z","reset_label":"12/24"},"extra":{"used":0}}}'
+$e = Split-EdgeResult $edgeJson 30
+Check '一個 Edge 的結果拆成兩家：Gemini 0%/9%、Muse 每週 1%（12/24 重設）' ($e.gemini.value.current.used -eq 0 -and $e.gemini.value.weekly.used -eq 9 -and $e.muse.value.rows[0].used -eq 1 -and $e.muse.value.rows[0].reset_label -eq '12/24' -and -not $e.gemini.error -and -not $e.muse.error)
+$e = Split-EdgeResult '{"gemini":{"ok":true,"current":{"used":5,"reset":null},"weekly":{"used":6,"reset":null}},"muse":{"ok":false,"error":"parse"}}' 30
+Check '一家失敗不影響另一家（Gemini 讀到、Muse 寫錯誤）' ($e.gemini.value.current.used -eq 5 -and -not $e.gemini.error -and $e.muse.error -and -not $e.muse.value)
+$e = Split-EdgeResult $null 200
+Check 'Edge 逾時 → 兩家都寫「超過 200 秒沒有回應」' ($e.gemini.error -eq 'Gemini／Muse 網頁 超過 200 秒沒有回應' -and $e.muse.error -eq $e.gemini.error)
+$e = Split-EdgeResult '{"gemini":{"ok":true,"current":{"used":5,"reset":null},"weekly":{"used":6,"reset":null}},"muse":null}' 30
+Check '沒開 Muse → 只有 Gemini' ($null -eq $e.muse -and $e.gemini.value.current.used -eq 5)
+$e = Split-EdgeResult '{"gemini":{"ok":false,"error":"slow"},"muse":{"ok":false,"error":"slow","stage":"找到設定按鈕"}}' 30
+Check '頁面太慢 → 記錄寫「太慢、停在哪一步」，不是「看不懂（改版了）」' ($e.gemini.error -eq 'Gemini 用量頁太慢，一直是空白' -and $e.muse.error -eq 'Muse 頁面太慢，沒打開設定視窗（停在：找到設定按鈕）' -and (Test-Retryable $e.muse.error))
+Check '同時跑的等待時間：Edge 已經跑 100 秒、整次也過了 100 秒 → 還能等 100 秒' ([int](Get-WaitTimeout ((Get-Date).AddSeconds(-100)) 'edge' 100) -eq 100)
+Check '同時跑的等待時間：整次已經過了 200 秒 → 只剩 10 秒' ([int](Get-WaitTimeout (Get-Date) 'edge' 200) -eq 10)
+Check '上傳程式先把要跑的程式全部啟動，再一個一個收結果（不是一個跑完才開下一個）' ($src -match '(?s)foreach \(\$k in \$procKinds\) \{ \$h\[\$k\] = Start-UsageCommand.*foreach \(\$k in \$procKinds\) \{\s*\$wait = Get-WaitTimeout')
 
 if ($fail) { Write-Output "$fail 項失敗"; exit 1 } else { Write-Output '全部通過' }

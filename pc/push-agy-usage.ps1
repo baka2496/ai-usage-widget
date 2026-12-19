@@ -28,11 +28,14 @@ function Get-UsageCommand($kind, $cfg, $dir) {
         'gemini' { return @{ exe = $cfg.node_path; args = ((& $q (Join-Path $here 'read-gemini-usage.js')), (& $q $cfg.edge_path), (& $q $cfg.gemini_profile)) -join ' '; dir = $here } }
         'codex'  { return @{ exe = $cfg.node_path; args = ((& $q (Join-Path $here 'read-codex-usage.js')), (& $q $cfg.codex_js)) -join ' '; dir = $here } }
         'muse'   { return @{ exe = $cfg.node_path; args = ((& $q (Join-Path $here 'read-muse-usage.js')), (& $q $cfg.edge_path), (& $q $cfg.gemini_profile)) -join ' '; dir = $here } }
+        # Gemini＋Muse 一起讀：只開一次 Edge、兩個分頁同時讀
+        'edge'   { return @{ exe = $cfg.node_path; args = (@((& $q (Join-Path $here 'read-edge-usage.js')), (& $q $cfg.edge_path), (& $q $cfg.gemini_profile)) + @(if ($script:edgeMuse) { '--muse' })) -join ' '; dir = $here } }
     }
 }
 
 # 執行程式，最多等 $JOB_TIMEOUT 秒；逾時就連同它開的子程式一起結束。回傳標準輸出（文字），逾時回傳 $null
-function Invoke-UsageCommand($cmd, $timeoutSec = $JOB_TIMEOUT) {
+# 啟動程式（不等它），回傳 @{ p; out; started }。好幾家可以同時跑
+function Start-UsageCommand($cmd) {
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = $cmd.exe
     $psi.Arguments = $cmd.args
@@ -44,10 +47,17 @@ function Invoke-UsageCommand($cmd, $timeoutSec = $JOB_TIMEOUT) {
     $psi.StandardOutputEncoding = New-Object Text.UTF8Encoding $false
     $psi.EnvironmentVariables['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true'
     $psi.EnvironmentVariables['DISABLE_AUTOUPDATER'] = '1'
+    $started = Get-Date
     $p = [Diagnostics.Process]::Start($psi)
     $stdout = $p.StandardOutput.ReadToEndAsync()
     $null = $p.StandardError.ReadToEndAsync()   # 不讀的話錯誤訊息塞滿時程式會卡住
-    if (-not $p.WaitForExit([int]($timeoutSec * 1000))) {
+    return @{ p = $p; out = $stdout; started = $started }
+}
+
+# 最多再等 $timeoutSec 秒；逾時就連同它開的子程式一起結束，回傳 $null
+function Wait-UsageCommand($h, $timeoutSec) {
+    $p = $h.p
+    if (-not $p.WaitForExit([int]([Math]::Max(0, $timeoutSec) * 1000))) {
         # 結束失敗（例如「處理程序無法終止」）不能讓整次執行中斷、什麼都沒上傳（2026-12-18 20:50、12-19 01:10 發生過）
         # taskkill 自己在電腦很忙時也可能要很久：最多等 10 秒，不能吃掉上傳的時間
         try {
@@ -62,10 +72,24 @@ function Invoke-UsageCommand($cmd, $timeoutSec = $JOB_TIMEOUT) {
         return $null
     }
     $p.WaitForExit()
-    return $stdout.Result
+    return $h.out.Result
 }
 
-$JOB_NAME = @{ agy = 'agy.exe'; claude = 'claude.exe'; gemini = 'Gemini 用量頁'; codex = 'Codex'; muse = 'Muse 設定頁' }
+function Invoke-UsageCommand($cmd, $timeoutSec = $JOB_TIMEOUT) { return Wait-UsageCommand (Start-UsageCommand $cmd) $timeoutSec }
+
+$JOB_NAME = @{ agy = 'agy.exe'; claude = 'claude.exe'; gemini = 'Gemini 用量頁'; codex = 'Codex'; muse = 'Muse 設定頁'; edge = 'Gemini／Muse 網頁' }
+
+# read-edge-usage.js 的輸出（{gemini:{…}, muse:{…}}）→ 兩家各自的 @{ value; error }
+function Split-EdgeResult($raw, $timeoutSec) {
+    if ($null -eq $raw) { $e = @{ value = $null; error = "$($JOB_NAME['edge']) 超過 $([int]$timeoutSec) 秒沒有回應" }; return @{ gemini = $e; muse = $e } }
+    try { $j = $raw | ConvertFrom-Json } catch { $e = @{ value = $null; error = '讀 Gemini／Muse 網頁的輸出不是 JSON：' + $raw.Substring(0, [Math]::Min(200, $raw.Length)) }; return @{ gemini = $e; muse = $e } }
+    $out = @{}
+    foreach ($k in 'gemini', 'muse') {
+        if ($null -eq $j.$k) { $out[$k] = $null; continue }
+        $out[$k] = ConvertFrom-UsageRaw $k ($j.$k | ConvertTo-Json -Depth 8 -Compress) $timeoutSec
+    }
+    return $out
+}
 
 # 讀一家：回傳 @{ value; error }
 function Invoke-Usage($kind, $cfg, $dir, $timeoutSec = $JOB_TIMEOUT) {
@@ -78,6 +102,11 @@ function Invoke-Usage($kind, $cfg, $dir, $timeoutSec = $JOB_TIMEOUT) {
         if ($timeoutSec -lt 15) { return @{ value = $null; error = "額度 API 失敗（$script:claudeApiErr），也沒時間改用 claude.exe" } }
     }
     $raw = Invoke-UsageCommand (Get-UsageCommand $kind $cfg $dir) $timeoutSec
+    return ConvertFrom-UsageRaw $kind $raw $timeoutSec
+}
+
+# 程式的輸出 → @{ value; error }（$raw 是 $null 表示逾時）
+function ConvertFrom-UsageRaw($kind, $raw, $timeoutSec) {
     if ($null -eq $raw) { return @{ value = $null; error = "$($JOB_NAME[$kind]) 超過 $([int]$timeoutSec) 秒沒有回應" } }
     try {
         $v = switch ($kind) {
@@ -110,12 +139,19 @@ $KILL_RESERVE = 30
 $NO_TIME = '電腦太忙，這次沒時間讀（沿用上次資料）'
 # Gemini 要開一個看不見的 Edge 讀網頁，電腦很忙時要 100 秒以上（2026-12-19 實測 >90 秒）。
 # Claude 改用額度 API 只要幾秒，省下的時間給 Gemini 多等一點。
-$KIND_TIMEOUT = @{ gemini = 180 }
+$KIND_TIMEOUT = @{ gemini = 180; edge = 200 }
 function Get-StepTimeout($elapsedSec, $kind = $null) {
     $left = $TASK_LIMIT - 60 - $KILL_RESERVE - $elapsedSec
     if ($left -lt 15) { return 0 }
     $max = if ($kind -and $KIND_TIMEOUT.ContainsKey($kind)) { $KIND_TIMEOUT[$kind] } else { $JOB_TIMEOUT }
     return [Math]::Min($max, $left)
+}
+# 同時跑的程式還能再等幾秒：它自己的上限扣掉已經跑的時間，也不能超過整次的期限
+function Get-WaitTimeout($procStarted, $kind, $elapsedSec) {
+    $max = if ($KIND_TIMEOUT.ContainsKey($kind)) { $KIND_TIMEOUT[$kind] } else { $JOB_TIMEOUT }
+    $own = $max - ((Get-Date) - $procStarted).TotalSeconds
+    $left = $TASK_LIMIT - 60 - $KILL_RESERVE - $elapsedSec
+    return [Math]::Max(0, [Math]::Min($own, $left))
 }
 
 # ---------- Antigravity ----------
@@ -240,6 +276,7 @@ function Get-GeminiAppUsage($raw) {
     if (-not $j.ok) {
         if ($j.error -eq 'login') { throw 'Google 登入過期（執行 gemini-login.ps1 重新登入）' }
         if ($j.error -eq 'parse') { throw '看不懂 Gemini 用量頁（Google 可能改版了）' }
+        if ($j.error -eq 'slow') { throw 'Gemini 用量頁太慢，一直是空白' }
         throw [string]$j.error
     }
     $pick = { param($x) if ($x) { [ordered]@{ used = [double]$x.used; reset = $(if ($x.reset) { [string]$x.reset } else { $null }) } } else { $null } }
@@ -267,7 +304,12 @@ function Get-MuseUsage($raw) {
     try { $j = $raw | ConvertFrom-Json } catch { throw ('讀 Muse 用量的輸出不是 JSON：' + $raw.Substring(0, [Math]::Min(200, $raw.Length))) }
     if (-not $j.ok) {
         if ($j.error -eq 'login') { throw 'Muse 登入過期（執行 muse-login.ps1 重新登入）' }
-        if ($j.error -eq 'parse') { throw '看不懂 Muse 設定頁（Meta 可能改版了）' }
+        if ($j.error -eq 'parse') {
+            # 設定視窗的文字存在這台電腦查原因（不上傳）。2026-12-19 21:54 偶爾出現，要知道是內容還沒載完還是真的改版
+            try { [IO.File]::WriteAllText((Join-Path $here 'muse-fail.txt'), "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')（停在：$($j.stage)）`r`n$([string]$j.sample)", (New-Object Text.UTF8Encoding $false)) } catch {}
+            throw '看不懂 Muse 設定頁（Meta 可能改版了；內容在 muse-fail.txt）'
+        }
+        if ($j.error -eq 'slow') { throw "Muse 頁面太慢，沒打開設定視窗（停在：$($j.stage)）" }
         throw [string]$j.error
     }
     # Muse 只寫重設「日期」不寫幾點：reset_label（例如 12/17）給手機直接顯示，不算倒數
@@ -313,14 +355,30 @@ try {
     if ($cfg.node_path -and $cfg.edge_path -and $cfg.gemini_profile -and (Test-Path (Join-Path $here 'read-muse-usage.js')) -and (Test-Path (Join-Path $here 'muse-enabled'))) { $kinds += 'muse' }
     else { $res['muse'] = @{ value = $null; error = '沒有設定 Muse（執行 muse-login.ps1）' } }
 
-    # 一家一家讀（電腦很忙時同時跑好幾個反而更慢）
+    # 同時讀（2026-12-19 起）。以前一家一家讀，前面的慢、後面的就沒時間，輪流顯示 ⚠。
+    # Gemini＋Muse（一個 Edge）、Antigravity、Codex 各是一個程式，一起啟動；Claude 問 API 只要幾秒。
+    # 註：2026-12-08 說「同時跑更慢」是因為當時用 Start-Job（光啟動就 50 秒），不是同時跑本身的問題。
     $round1 = @{}
-    # 記下每一家花幾秒，寫進 push.log，下次出問題才知道卡在哪
-    $script:timing = @()
-    foreach ($k in $kinds) {
+    $script:timing = @()   # 每一家花幾秒，寫進 push.log
+    $script:edgeMuse = $kinds -contains 'muse'
+    $procKinds = @(foreach ($k in 'edge', 'agy', 'codex') { if ($k -eq 'edge') { if (($kinds -contains 'gemini') -or ($kinds -contains 'muse')) { 'edge' } } elseif ($kinds -contains $k) { $k } })
+    $h = @{}
+    foreach ($k in $procKinds) { $h[$k] = Start-UsageCommand (Get-UsageCommand $k $cfg $probeDir) }
+    if ($kinds -contains 'claude') {
         $t0 = Get-Date
-        $round1[$k] = Invoke-Usage $k $cfg $probeDir (Get-StepTimeout ((Get-Date) - $startedAt).TotalSeconds $k)
-        $script:timing += "$k $([int]((Get-Date) - $t0).TotalSeconds)"
+        $round1['claude'] = Invoke-Usage 'claude' $cfg $probeDir (Get-StepTimeout ((Get-Date) - $startedAt).TotalSeconds 'claude')
+        $script:timing += "claude $([int]((Get-Date) - $t0).TotalSeconds)"
+    }
+    foreach ($k in $procKinds) {
+        $wait = Get-WaitTimeout $h[$k].started $k ((Get-Date) - $startedAt).TotalSeconds
+        $raw = Wait-UsageCommand $h[$k] $wait
+        # 實際跑了幾秒（程式結束的時間，不是收結果的時間）
+        $took = if ($h[$k].p.HasExited) { ($h[$k].p.ExitTime - $h[$k].started).TotalSeconds } else { ((Get-Date) - $h[$k].started).TotalSeconds }
+        $script:timing += "$k $([int]$took)"
+        if ($k -eq 'edge') {
+            $e = Split-EdgeResult $raw $took
+            foreach ($x in 'gemini', 'muse') { if ($kinds -contains $x) { $round1[$x] = $e[$x] } }
+        } else { $round1[$k] = ConvertFrom-UsageRaw $k $raw $took }
     }
     $retried = @()
     foreach ($k in $kinds) {
@@ -328,7 +386,7 @@ try {
         if (-not $round1[$k].error -or -not (Test-Retryable $round1[$k].error)) { continue }
         # 還有時間才重試，整次執行不能超過工作排程的 5 分鐘上限
         if (-not (Test-RetryBudget ((Get-Date) - $startedAt).TotalSeconds)) { continue }
-        $again = Invoke-Usage $k $cfg $probeDir
+        $again = Invoke-Usage $k $cfg $probeDir (Get-StepTimeout ((Get-Date) - $startedAt).TotalSeconds $k)
         if (-not $again.error) { $res[$k] = $again; $retried += $k }
         else { $res[$k] = $again }
     }

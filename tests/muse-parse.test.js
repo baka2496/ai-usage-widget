@@ -57,10 +57,44 @@ const cases = [
   // 2026-12-11：只結束啟動的程序，每次會留下約 13 個背景 Edge 吃記憶體
   ["Gemini、Muse 讀完都會關掉整個背景 Edge（Browser.close），不是只結束啟動的那個程序", () => {
     const fs = require("fs");
-    return ["read-gemini-usage.js", "read-muse-usage.js"].every((f) => {
-      const src = fs.readFileSync(require("path").join(__dirname, "..", "pc", f), "utf8");
-      return src.includes('"Browser.close"') && /finally\s*\{\s*if \(port\) await closeBrowser\(port, proc\)/.test(src);
-    });
+    const src = (f) => fs.readFileSync(require("path").join(__dirname, "..", "pc", f), "utf8");
+    const lib = src("edge-lib.js");
+    // 共用工具：Browser.close，而且 withEdge 一定在 finally 關掉
+    const libOk = lib.includes('"Browser.close"') && /try \{ return await fn\(port\); \} finally \{ await closeBrowser\(port, proc\); \}/.test(lib);
+    // 三個讀取程式都只透過 withEdge 開 Edge，自己不 spawn
+    const users = ["read-gemini-usage.js", "read-muse-usage.js", "read-edge-usage.js"].every((f) => { const s = src(f); return s.includes("withEdge(") && !s.includes("spawn("); });
+    return libOk && users;
+  }],
+  ["每一家開自己的新分頁（不用「第幾個分頁」：清單順序會變，兩家曾連到同一頁、都讀不到）", () => {
+    const lib = require("fs").readFileSync(require("path").join(__dirname, "..", "pc", "edge-lib.js"), "utf8");
+    return /async function openPage\(port\) \{/.test(lib) && lib.includes("/json/new?about:blank") && !lib.includes("/json/list");
+  }],
+  ["Muse 在不是最前面的分頁也點得到「設定」（focus 模擬＋點之前拉到最前面）", () => {
+    const fs = require("fs"), p = (f) => require("path").join(__dirname, "..", "pc", f);
+    return fs.readFileSync(p("edge-lib.js"), "utf8").includes('"Emulation.setFocusEmulationEnabled", { enabled: true }') &&
+      /clickAt = async \(pos\) => \{ await c\.send\("Page\.bringToFront"\)/.test(fs.readFileSync(p("read-muse-usage.js"), "utf8"));
+  }],
+  ["Muse 設定視窗沒打開（頁面太慢）→ 寫「slow」和停在哪一步，不能說 Meta 改版", () => {
+    const { museResult } = require("../pc/read-muse-usage.js");
+    const r = museResult({ text: "", loginPage: false, stage: "找到設定按鈕" });
+    return r.ok === false && r.error === "slow" && r.stage === "找到設定按鈕";
+  }],
+  ["Muse 設定視窗打開了但內容看不懂 → 才寫「parse」（可能改版）", () => {
+    const { museResult } = require("../pc/read-muse-usage.js");
+    return museResult({ text: "一般\n主題\n深色", loginPage: false, stage: "設定視窗已打開" }).error === "parse";
+  }],
+  ["Gemini 頁面空白 → 「slow」；被導去登入頁 → 「login」", () => {
+    const { geminiResult } = require("../pc/read-gemini-usage.js");
+    return geminiResult({ href: "https://gemini.google.com/usage", text: "  " }).error === "slow" &&
+      geminiResult({ href: "https://accounts.google.com/x", text: "" }).error === "login";
+  }],
+  ["Muse 還在 about:blank（電腦忙、還沒開始載入）不能當成登入頁；點了沒反應會重點", () => {
+    const s = require("fs").readFileSync(require("path").join(__dirname, "..", "pc", "read-muse-usage.js"), "utf8");
+    return s.includes('if (!href || href === "about:blank") continue;') && s.includes("if (!text && ++waitDialog >= 3) opened = false;");
+  }],
+  ["Gemini、Muse 只開一次 Edge、兩個分頁同時讀（電腦忙時啟動 Edge 要 20～60 秒，以前一次執行要付兩次）", () => {
+    const s = require("fs").readFileSync(require("path").join(__dirname, "..", "pc", "read-edge-usage.js"), "utf8");
+    return /Promise\.all\(\[\s*one\(port, readGeminiPage/.test(s) && /one\(port, readMusePage/.test(s) && (s.match(/withEdge\(/g) || []).length === 1;
   }],
 ];
 
