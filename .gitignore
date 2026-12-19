@@ -10,3 +10,7 @@ claude-login-expiry-check.txt
 iphone/AI-Usage.mine.js
 test-results.html
 test-results.png
+
+# 讀取失敗時存在本機查原因的內容（可能有帳號資訊，不上傳）
+muse-fail.txt
+claude-usage-fail.txt
