@@ -1,22 +1,41 @@
-# AI 額度小工具（Claude + Gemini App + Antigravity CLI + Codex + Meta Muse）
+# AI 額度小工具（Claude ＋ Gemini App ＋ Antigravity CLI ＋ Codex ＋ Meta Muse）
 
-iPhone 主畫面／鎖定畫面小工具，顯示：
+![iOS Scriptable](https://img.shields.io/badge/iPhone-Scriptable_Widget-000000?logo=apple&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-排程自動同步-0078D6?logo=windows&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-JavaScript-339933?logo=nodedotjs&logoColor=white)
+![Zero Token Cost](https://img.shields.io/badge/模型額度消耗-0_Token-10B981)
 
-- **Claude**：5 小時、每週、各模型的每週額度（跟 Claude Code 的 `/usage` 一樣）
-- **Gemini App**：gemini.google.com/usage 上的「目前用量」和「每週上限」
-- **Antigravity CLI**：5 小時／每週、Argon 每週、Claude/GPT 那組（停用中的限制不顯示）
-- **Codex**：方案的額度視窗（免費版是「每月」；付費版通常是 5 小時＋每週），透過 Codex 官方的 `codex app-server` 讀取（`pc/read-codex-usage.js`），不呼叫模型、不花用量。需要 npm 安裝的 `codex` 並已登入（`codex login`）。
-- **Meta Muse**：muse.ai → 設定 → 一般 →「使用量」的每週已用 % 和重設日期（Muse 只寫日期、不寫幾點，所以小工具顯示「12/17 重設」，不顯示倒數）
+> **直接在 iPhone 主畫面與鎖定畫面一眼掌握 5 家 AI 工具的剩餘額度與重設倒數，不用輪流開網頁或終端機查；電腦端每 15 分鐘平行讀取、不呼叫模型不花額度，手機免登入任何帳號！**
 
-> **Gemini App 和 Antigravity 的額度是分開算的**：重置時間和數字都不同，所以小工具分成兩欄。
+![AI 額度小工具 iPhone 各尺寸預覽（使用範例資料透過專案內建 render-mockup.js 產生）](docs/widget-preview.png)
 
-```
-Windows 電腦（每 15 分鐘）                       GitHub               iPhone（Scriptable）
-claude -p /usage --output-format json ─┐
-agy    -p /usage --output-format json ─┤
-codex app-server（account/rateLimits）─┼──►  私密 Gist  ◄── 讀取 ──  AI-Usage.js
-Edge（背景）讀 gemini.google.com/usage ─┤
-Edge（背景）讀 muse.ai 設定 → 使用量  ─┘
+## 支援的 5 家 AI 服務
+
+| AI 服務 | 顯示內容 | 讀取方式（皆不花模型額度） |
+| --- | --- | --- |
+| **Claude** | 5 小時、每週、各模型每週已用 % 與到期續期提醒 | 直接詢問額度 API（沿用本機 Claude Code 登入，失敗退回 `claude -p /usage`） |
+| **Gemini App** | `gemini.google.com/usage` 目前用量與每週上限 | 專用背景 Edge 設定檔讀取頁面文字（與 Antigravity 分開計算） |
+| **Antigravity CLI** | 5 小時／每週、Argon 每週、Claude／GPT 額度 | 呼叫內建 `agy -p /usage --output-format json` |
+| **Codex** | 方案額度視窗（免費版每月；付費版 5 小時＋每週） | 透過官方 `codex app-server`（`account/rateLimits`）讀取 |
+| **Meta Muse** | 每週已用 % 與重設日期（例如 `12/28 重設`） | 與 Gemini 共用同一個專用背景 Edge 讀取設定頁，不讀聊天內容 |
+
+> **顏色警示**：數字一律為**已使用 %**，達到 70% 變黃色、90% 以上變紅色；電腦離線超過 45 分鐘顯示「電腦離線」，連續漏讀才顯示 ⚠。
+
+## 同步架構
+
+```mermaid
+flowchart LR
+    subgraph PC["Windows 電腦（每 15 分鐘平行讀取）"]
+        C["Claude API / CLI"]
+        A["Antigravity CLI"]
+        X["Codex app-server"]
+        E["共用專用 Edge 背景分頁
+(Gemini App + Meta Muse)"]
+    end
+    PC -->|"僅上傳百分比與重設時間
+不含帳號或 Token"| GIST[("私密 GitHub Gist")]
+    GIST -->|"API 讀取＋自動檢查新版程式"| PHONE["iPhone Scriptable
+主畫面 / 鎖定畫面小工具"]
 ```
 
 ### Meta Muse 用量怎麼讀（非官方）
