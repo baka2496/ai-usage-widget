@@ -100,6 +100,32 @@ const cases = [
     return check(["下載應用程式", "登入", "使用其他帳號"], false) === true && check(["Log in"], false) === true &&
       check(["登入"], true) === false && check([], false) === false && check(["怎麼登入 Google 帳號"], false) === false;
   }],
+  ["被登出 → 只有一個記住的帳號才自動按「以…的身分」；不按移除、其他帳號；兩個帳號就不按", () => {
+    const { SAVED_ACCOUNT_JS } = require("../pc/read-muse-usage.js");
+    const pos = (labels) => require("vm").runInNewContext(SAVED_ACCOUNT_JS, { document: { querySelectorAll: () => labels.map((l, i) => ({
+      getAttribute: () => l, getBoundingClientRect: () => ({ x: i * 100, y: 0, width: 20, height: 10 }) })) } });
+    return String(pos(["移除這個儲存的帳號", "以test@example.com的身分", "使用其他帳號"])) === "110,5" &&
+      String(pos(["Continue as test@example.com"])) === "10,5" &&
+      pos(["以a@example.com的身分", "以b@example.com的身分"]) === null && pos(["移除這個建議帳號", "使用其他帳號"]) === null;
+  }],
+  ["自動登入每次只試一次，失敗才回報登入過期；成功會標記 renewed", () => {
+    const { museResult } = require("../pc/read-muse-usage.js");
+    const s = require("fs").readFileSync(require("path").join(__dirname, "..", "pc", "read-muse-usage.js"), "utf8");
+    const fail = museResult({ text: "", loginPage: true, stage: "自動重新登入", renewed: true });
+    return s.includes("loggedOut >= 2 && mayRenew && !renewTried") && fail.ok === false && fail.error === "login" && !fail.renewed && fail.renewTried === true &&
+      museResult({ text: "", loginPage: false, renewed: true }).renewTried === true;
+  }],
+  ["Muse 要驗證碼或密碼 → 停手，不代填；一般首頁不誤判", () => {
+    const { NEEDS_CODE_JS } = require("../pc/read-muse-usage.js");
+    const chk = (labels, input) => require("vm").runInNewContext(NEEDS_CODE_JS, { document: { querySelectorAll: () => labels.map((innerText) => ({ innerText })), querySelector: () => (input ? {} : null) } });
+    return chk(["返回", "重發代碼", "繼續", "改為使用密碼"]) === true && chk([], true) === true && chk(["登入", "使用其他帳號", "設定"]) === false;
+  }],
+  ["自動登入失敗過就不再試，直到讀到用量（不然每 15 分鐘寄一封驗證碼信）", () => {
+    const rd = (f) => require("fs").readFileSync(require("path").join(__dirname, "..", "pc", f), "utf8");
+    const ps = rd("push-agy-usage.ps1");
+    return rd("read-muse-usage.js").includes('process.env.MUSE_NO_RENEW !== "1"') && ps.includes("if (Test-Path $renewFile) { '1' }") &&
+      (ps.match(/Update-RenewMarker \$renewFile \$script:museRenewTried/g) || []).length === 2;
+  }],
   ["Gemini、Muse 只開一次 Edge、兩個分頁同時讀（電腦忙時啟動 Edge 要 20～60 秒，以前一次執行要付兩次）", () => {
     const s = require("fs").readFileSync(require("path").join(__dirname, "..", "pc", "read-edge-usage.js"), "utf8");
     return /Promise\.all\(\[\s*one\(port, readGeminiPage/.test(s) && /one\(port, readMusePage/.test(s) && (s.match(/withEdge\(/g) || []).length === 1;

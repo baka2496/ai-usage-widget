@@ -23,4 +23,14 @@ Check '電腦太忙、逾時、都正常 → 不跳視窗' ((Get-LoginAlerts 'Mu
 foreach ($s in 'muse', 'gemini') { Check "按「是」要開的 $s-login.ps1 存在" (Test-Path (Join-Path $dir "$s-login.ps1")) }
 Check '安裝程式會複製 notify-login.ps1' ((Get-Content (Join-Path $dir 'install.ps1') -Raw -Encoding UTF8) -match "'notify-login\.ps1'")
 
+$m = Join-Path $env:TEMP "muse-renew-test-$PID.txt"
+$null = try { Get-MuseUsage '{"ok":false,"error":"login","renewTried":true}' } catch {}
+Update-RenewMarker $m $script:museRenewTried $null
+Check '自動登入試過失敗 → 留下記號，之後不再按' ((Test-Path $m) -and $env:MUSE_NO_RENEW -eq '1')
+$null = try { Get-MuseUsage '{"ok":false,"error":"login"}' } catch {}
+Update-RenewMarker $m $script:museRenewTried $null
+Check '還是沒登入 → 記號保留' (Test-Path $m)
+Update-RenewMarker $m $false @{ rows = 1 }
+Check '讀到用量 → 記號清掉，下次登出可以再試' (-not (Test-Path $m))
+
 if ($fail) { exit 1 } else { Write-Host '全部通過' -ForegroundColor Green }

@@ -4,6 +4,7 @@ agy-usage.json
 *.log
 notify-state.txt
 notify-login-*.txt
+muse-renew-tried.txt
 probe/
 claude-login-expiry-check.txt
 

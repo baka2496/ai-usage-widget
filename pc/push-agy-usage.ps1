@@ -301,8 +301,10 @@ function Get-CodexUsage($raw) {
 # ---------- Meta Muse ----------
 # 用專用 Edge 在背景開 muse.ai → 設定 → 使用量（不是官方介面）。登入過期時請執行 muse-login.ps1。
 function Get-MuseUsage($raw) {
+    $script:museRenewTried = $false
     try { $j = $raw | ConvertFrom-Json } catch { throw ('讀 Muse 用量的輸出不是 JSON：' + $raw.Substring(0, [Math]::Min(200, $raw.Length))) }
     if (-not $j.ok) {
+        if ($j.renewTried) { $script:museRenewTried = $true }
         if ($j.error -eq 'login') { throw 'Muse 登入過期（執行 muse-login.ps1 重新登入）' }
         if ($j.error -eq 'parse') {
             # 設定視窗的文字存在這台電腦查原因（不上傳）。2026-12-19 21:54 偶爾出現，要知道是內容還沒載完還是真的改版
@@ -312,6 +314,7 @@ function Get-MuseUsage($raw) {
         if ($j.error -eq 'slow') { throw "Muse 頁面太慢，沒打開設定視窗（停在：$($j.stage)）" }
         throw [string]$j.error
     }
+    if ($j.renewed) { $script:museRenewed = $true }
     # Muse 只寫重設「日期」不寫幾點：reset_label（例如 12/17）給手機直接顯示，不算倒數
     $rows = @([ordered]@{ label = '每週'; used = [double]$j.weekly.used; reset = $j.weekly.reset; reset_label = $j.weekly.reset_label })
     return [ordered]@{ plan = [string]$j.plan; rows = $rows; extra = $(if ($j.extra) { [double]$j.extra.used } else { $null }) }
@@ -325,6 +328,12 @@ function Get-LoginAlerts($museErr, $gemErr) {
     if ($museErr -like 'Muse 登入過期*') { $out += 'muse' }
     if ($gemErr -like 'Google 登入過期*') { $out += 'gemini' }
     return , $out
+}
+
+# 自動重新登入「試過了」的記號：試過失敗就留下（之後不再按，免得一直寄驗證碼信），讀到用量才清掉
+function Update-RenewMarker($file, $tried, $gotUsage) {
+    if ($tried) { Set-Content $file (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') -Encoding ASCII; $env:MUSE_NO_RENEW = '1' }
+    elseif ($gotUsage -and (Test-Path $file)) { Remove-Item $file }
 }
 
 if ($MyInvocation.InvocationName -eq '.') { return }
@@ -350,6 +359,7 @@ try {
 
     $script:claudeExpires = $null
     $script:claudeApiErr = $null
+    $script:museRenewed = $false
     $res = @{}
     # 順序＝重要性：時間不夠時，排後面的先被跳過（Claude、Gemini 最常看）
     $kinds = @()
@@ -369,6 +379,9 @@ try {
     $round1 = @{}
     $script:timing = @()   # 每一家花幾秒，寫進 push.log
     $script:edgeMuse = $kinds -contains 'muse'
+    # 自動重新登入每次登出只試一次：試過失敗就記下來，直到下次讀到用量才清掉（不然每 15 分鐘寄一封驗證碼信）
+    $renewFile = Join-Path $here 'muse-renew-tried.txt'
+    $env:MUSE_NO_RENEW = $(if (Test-Path $renewFile) { '1' } else { '0' })
     $procKinds = @(foreach ($k in 'edge', 'agy', 'codex') { if ($k -eq 'edge') { if (($kinds -contains 'gemini') -or ($kinds -contains 'muse')) { 'edge' } } elseif ($kinds -contains $k) { $k } })
     $h = @{}
     foreach ($k in $procKinds) { $h[$k] = Start-UsageCommand (Get-UsageCommand $k $cfg $probeDir) }
@@ -388,6 +401,7 @@ try {
             foreach ($x in 'gemini', 'muse') { if ($kinds -contains $x) { $round1[$x] = $e[$x] } }
         } else { $round1[$k] = ConvertFrom-UsageRaw $k $raw $took }
     }
+    Update-RenewMarker $renewFile $script:museRenewTried ($round1['muse'] -and $round1['muse'].value)
     $retried = @()
     foreach ($k in $kinds) {
         $res[$k] = $round1[$k]
@@ -397,6 +411,7 @@ try {
         $again = Invoke-Usage $k $cfg $probeDir (Get-StepTimeout ((Get-Date) - $startedAt).TotalSeconds $k)
         if (-not $again.error) { $res[$k] = $again; $retried += $k }
         else { $res[$k] = $again }
+        if ($k -eq 'muse') { Update-RenewMarker $renewFile $script:museRenewTried $again.value }
     }
     $agy = $res['agy'].value;       $agyErr = $res['agy'].error
     $claude = $res['claude'].value; $claudeErr = $res['claude'].error
@@ -482,6 +497,7 @@ try {
     if ($codexErr) { $status += " (codex 失敗: $codexErr)" }
     if ($muse) { $status += " muse 每週 $($muse.rows[0].used)%" }
     if ($museOn -and $museErr) { $status += " (muse 失敗: $museErr)" }
+    if ($script:museRenewed) { $status += ' (muse 被登出，已自動重新登入)' }
     if ($script:claudeApiErr) { $status += " (claude 額度 API 失敗，改用 claude.exe：$script:claudeApiErr)" }
     foreach ($k in $retried) { $status += " (${k} 重試後成功，第一次：$($round1[$k].error))" }
     $status += " [$([int]((Get-Date) - $startedAt).TotalSeconds) 秒：$($script:timing -join '、')]"

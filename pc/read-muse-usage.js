@@ -65,6 +65,20 @@ const LOGGED_OUT_JS = `(() => {
   return [...document.querySelectorAll('button,a,[role=button]')].some((e) => /^(登入|Log ?in|Sign ?in)$/i.test((e.innerText || '').trim()));
 })()`;
 
+// 被登出時，首頁有「以（你的帳號）的身分繼續」按鈕：Muse 記得的帳號，按一下有時就能登入，不用密碼；
+// 有時 Muse 會改要寄到信箱的驗證碼（2026-12-23 實測：第一次直接登入，後兩次都要驗證碼），那就停手交給使用者。
+// 使用者 2026-12-23 要求自動續登入。剛好只有一個記住的帳號才按，免得登入到別的帳號；
+// 不碰密碼欄、不按「移除帳號」「使用其他帳號」。回傳按鈕位置或 null
+const SAVED_ACCOUNT_JS = `(() => {
+  const b = [...document.querySelectorAll('button[aria-label]')].filter((e) => /^(以.+的身[分份]|Continue as )/i.test(e.getAttribute('aria-label')));
+  if (b.length !== 1) return null;
+  const r = b[0].getBoundingClientRect();
+  return r.width && r.height ? [r.x + r.width / 2, r.y + r.height / 2] : null;
+})()`;
+
+// 停在要驗證碼或密碼的畫面：不代填，回報登入過期
+const NEEDS_CODE_JS = `[...document.querySelectorAll('button')].some((e) => /^(重發代碼|重新傳送代碼|改為使用密碼|Resend code|Use password instead)$/i.test((e.innerText || '').trim())) || !!document.querySelector('input[type=password],input[autocomplete="one-time-code"]')`;
+
 // 在已經開好的分頁（cdp 連線 c）打開設定視窗，只讀視窗裡的文字（不讀聊天內容）。最多等 75 秒
 async function readMusePage(c, timeoutMs = 75000) {
   const ev = async (expr) => { const r = await c.send("Runtime.evaluate", { expression: expr, returnByValue: true }); return r.result && r.result.result ? r.result.result.value : null; };
@@ -73,14 +87,23 @@ async function readMusePage(c, timeoutMs = 75000) {
   await c.send("Page.navigate", { url: URL_HOME });
   const end = Date.now() + timeoutMs;
   // stage：做到哪一步（讀不到時寫進記錄，才知道是頁面太慢還是 Meta 改版）
-  let href = "", text = "", loginPage = false, opened = false, stage = "頁面載入中", waitDialog = 0, loggedOut = 0;
+  let href = "", text = "", loginPage = false, opened = false, stage = "頁面載入中", waitDialog = 0, loggedOut = 0, renewTried = false;
+  // 每次登出只試一次：每試一次 Muse 可能就寄一封驗證碼信，不能每 15 分鐘寄一封
+  const mayRenew = process.env.MUSE_NO_RENEW !== "1";
   while (Date.now() < end) {
     await sleep(2000);
     href = (await ev("location.href")) || "";
     if (!href || href === "about:blank") continue; // 電腦很忙時還沒開始載入，不是登入頁
+    if (renewTried && (await ev(NEEDS_CODE_JS))) { loginPage = true; stage = "Muse 要驗證碼"; break; }
     // 連續兩次都是沒登入才算（已登入時，首頁也可能先閃一下）
     loggedOut = !/^https:\/\/muse\.ai\//.test(href) || (await ev(LOGGED_OUT_JS)) ? loggedOut + 1 : 0;
-    loginPage = loggedOut >= 2;
+    // 被登出：先自己按「以你的帳號繼續」，每次執行只試一次。按鈕會晚幾秒才出現，所以多等幾輪；
+    // 按了還是沒登入（要密碼、驗證）才回報登入過期，讓電腦跳視窗找使用者
+    if (loggedOut >= 2 && mayRenew && !renewTried) {
+      const saved = await ev(SAVED_ACCOUNT_JS);
+      if (saved) { stage = "自動重新登入"; renewTried = true; loggedOut = 0; await clickAt(saved); await sleep(4000); continue; }
+    }
+    loginPage = loggedOut >= (mayRenew ? 6 : 2);
     if (loginPage) break;
     // 左下角「設定」按鈕出現 = 頁面載好了
     const btn = await ev("(()=>{const e=document.querySelector('[aria-label=\"設定\"],[aria-label=\"Settings\"]');if(!e)return null;const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()");
@@ -98,20 +121,20 @@ async function readMusePage(c, timeoutMs = 75000) {
     // 點了卻沒出現設定視窗（電腦很忙時點擊偶爾沒反應）：三次（約 6 秒）後重點一次
     if (!text && ++waitDialog >= 3) opened = false;
   }
-  return { href, text, loginPage, stage };
+  return { href, text, loginPage, stage, renewed: renewTried };
 }
 
-function museResult({ text, loginPage, stage }) {
+function museResult({ text, loginPage, stage, renewed }) {
   const u = parseMuse(text);
-  if (u) return { ok: true, ...u };
-  if (loginPage) return { ok: false, error: "login" };
+  if (u) return { ok: true, ...u, ...(renewed ? { renewed: true } : {}) };
+  if (loginPage) return { ok: false, error: "login", ...(renewed ? { renewTried: true } : {}) };
   // 設定視窗根本沒打開＝頁面太慢，不是 Meta 改版（以前都寫成「看不懂」，2026-12-19 誤導）
-  if (!String(text || "").trim()) return { ok: false, error: "slow", stage: stage || "頁面載入中" };
+  if (!String(text || "").trim()) return { ok: false, error: "slow", stage: stage || "頁面載入中", ...(renewed ? { renewTried: true } : {}) };
   // sample：設定視窗開頭的文字，只存在這台電腦的 muse-fail.txt 查原因，不上傳
   return { ok: false, error: "parse", stage, sample: String(text).slice(0, 600) };
 }
 
-module.exports = { parseMuse, parseResetDate, readMusePage, museResult, LOGGED_OUT_JS };
+module.exports = { parseMuse, parseResetDate, readMusePage, museResult, LOGGED_OUT_JS, SAVED_ACCOUNT_JS, NEEDS_CODE_JS };
 
 if (require.main === module) {
   const [, , edge, profile, flag] = process.argv;
