@@ -30,7 +30,7 @@ if (-not $codexJs -or -not $node) { Write-Warning '找不到 Codex（npm 版）�
 
 New-Item -ItemType Directory -Force $dst | Out-Null
 Copy-Item (Join-Path $src 'push-agy-usage.ps1'), (Join-Path $src 'run-hidden.vbs'),
-          (Join-Path $src 'notify-renew.ps1'), (Join-Path $src 'renew.ps1'),
+          (Join-Path $src 'notify-renew.ps1'), (Join-Path $src 'notify-login.ps1'), (Join-Path $src 'renew.ps1'),
           (Join-Path $src 'read-gemini-usage.js'), (Join-Path $src 'gemini-login.ps1'),
           (Join-Path $src 'read-codex-usage.js'), (Join-Path $src 'read-muse-usage.js'),
           (Join-Path $src 'edge-lib.js'), (Join-Path $src 'read-edge-usage.js'),

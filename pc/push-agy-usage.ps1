@@ -319,6 +319,14 @@ function Get-MuseUsage($raw) {
 
 # ---------- 主程式 ----------
 # 被測試程式用「. 檔名」載入時只載入函式，不執行（pc\test-retry.ps1）
+# 哪幾家的登入掉了、要跳視窗提醒（只看登入錯誤；太忙、逾時不算）
+function Get-LoginAlerts($museErr, $gemErr) {
+    $out = @()
+    if ($museErr -like 'Muse 登入過期*') { $out += 'muse' }
+    if ($gemErr -like 'Google 登入過期*') { $out += 'gemini' }
+    return , $out
+}
+
 if ($MyInvocation.InvocationName -eq '.') { return }
 # 從 PowerShell 啟動那一刻開始算（電腦很忙時光啟動 PowerShell 就要好幾十秒，那也算在排程的 5 分鐘裡）
 $startedAt = try { (Get-Process -Id $PID).StartTime } catch { Get-Date }
@@ -478,6 +486,13 @@ try {
     foreach ($k in $retried) { $status += " (${k} 重試後成功，第一次：$($round1[$k].error))" }
     $status += " [$([int]((Get-Date) - $startedAt).TotalSeconds) 秒：$($script:timing -join '、')]"
     Write-Log $status
+
+    # Muse／Gemini 登入掉了：另開一個程序跳視窗，按「是」就打開登入頁
+    foreach ($svc in (Get-LoginAlerts $museErr $gemErr)) {
+        Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $here 'notify-login.ps1') + '"'),
+            '-Service', $svc)
+    }
 
     # Claude 登入剩 3 天內（或已過期）：另開一個程序跳出續期視窗，不卡住這次排程
     if ($expires -and ([DateTimeOffset]::Parse($expires) - [DateTimeOffset]::UtcNow).TotalDays -le 3) {

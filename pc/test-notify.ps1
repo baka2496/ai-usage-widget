@@ -1,17 +1,26 @@
-﻿# 檢查續期視窗的安全設定（2026-11-12 曾因預設按鈕是「是」，打字按 Enter 就意外啟動登入）
+﻿# 檢查提醒視窗的安全設定（2026-11-12 曾因預設按鈕是「是」，打字按 Enter 就意外啟動登入）
 # 用法：powershell -ExecutionPolicy Bypass -File pc\test-notify.ps1
-$src = Get-Content (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'notify-renew.ps1') -Raw -Encoding UTF8
+$dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $fail = 0
 function Check($name, $ok) { if ($ok) { Write-Host "PASS  $name" } else { Write-Host "FAIL  $name" -ForegroundColor Red; $script:fail++ } }
 
-if ($src -notmatch '\$MB_FLAGS\s*=\s*(.+)') { Write-Host 'FAIL  找不到 $MB_FLAGS' -ForegroundColor Red; exit 1 }
-$flags = Invoke-Expression $Matches[1]
+foreach ($f in 'notify-renew.ps1', 'notify-login.ps1') {
+    $src = Get-Content (Join-Path $dir $f) -Raw -Encoding UTF8
+    if ($src -notmatch '\$MB_FLAGS\s*=\s*(.+)') { Check "$f 有 MB_FLAGS" $false; continue }
+    $flags = Invoke-Expression $Matches[1]
+    Check "${f}：有「是/否」兩個按鈕 (MB_YESNO)"            (($flags -band 0xF) -eq 0x4)
+    Check "${f}：預設按鈕是「否」(MB_DEFBUTTON2)"          (($flags -band 0xF00) -eq 0x100)
+    Check "${f}：浮在最上層，勿擾模式也看得到 (MB_TOPMOST)" (($flags -band 0x40000) -ne 0)
+    Check "${f}：不搶鍵盤焦點 (沒有 MB_SETFOREGROUND)"      (($flags -band 0x10000) -eq 0)
+    Check "${f}：只有按「是」(IDYES=6) 才動作"              ($src -match 'if \(\$ret -eq 6\)')
+    Check "${f}：同一天只跳一次"                            ($src -match '\(Get-Content \$stateFile -Raw\)\.Trim\(\) -eq \$today')
+}
 
-Check '有「是/否」兩個按鈕 (MB_YESNO)'            (($flags -band 0xF) -eq 0x4)
-Check '預設按鈕是「否」(MB_DEFBUTTON2)'          (($flags -band 0xF00) -eq 0x100)
-Check '浮在最上層，勿擾模式也看得到 (MB_TOPMOST)' (($flags -band 0x40000) -ne 0)
-Check '不搶鍵盤焦點 (沒有 MB_SETFOREGROUND)'      (($flags -band 0x10000) -eq 0)
-Check '只有按「是」(IDYES=6) 才啟動續期'          ($src -match 'if \(\$ret -eq 6\)')
-Check '同一天只跳一次'                            ($src -match 'notify-state\.txt')
+. (Join-Path $dir 'push-agy-usage.ps1')
+Check 'Muse 登入掉了 → 提醒 Muse（2026-12-23 掉了三個多小時才發現）' (((Get-LoginAlerts 'Muse 登入過期（執行 muse-login.ps1 重新登入）' $null) -join ',') -eq 'muse')
+Check 'Gemini 登入掉了 → 提醒 Gemini' (((Get-LoginAlerts $null 'Google 登入過期（執行 gemini-login.ps1 重新登入）') -join ',') -eq 'gemini')
+Check '電腦太忙、逾時、都正常 → 不跳視窗' ((Get-LoginAlerts 'Muse 頁面太慢，沒打開設定視窗' 'Gemini 用量頁太慢，一直是空白').Count -eq 0 -and (Get-LoginAlerts $null $null).Count -eq 0)
+foreach ($s in 'muse', 'gemini') { Check "按「是」要開的 $s-login.ps1 存在" (Test-Path (Join-Path $dir "$s-login.ps1")) }
+Check '安裝程式會複製 notify-login.ps1' ((Get-Content (Join-Path $dir 'install.ps1') -Raw -Encoding UTF8) -match "'notify-login\.ps1'")
 
 if ($fail) { exit 1 } else { Write-Host '全部通過' -ForegroundColor Green }

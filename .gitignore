@@ -3,6 +3,7 @@ config.json
 agy-usage.json
 *.log
 notify-state.txt
+notify-login-*.txt
 probe/
 claude-login-expiry-check.txt
 
