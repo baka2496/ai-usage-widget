@@ -56,6 +56,15 @@ function parseMuse(text, now = new Date()) {
 
 // ---------- 讀頁面 ----------
 
+// 在頁面裡執行：是不是「還沒登入」的畫面。登入後一定有「設定」按鈕；沒登入的首頁有「登入」按鈕。
+// 2026-12-23：Muse 登出後的新首頁，「登入」是只有文字的按鈕（沒有連結、沒有 testid），
+// 以前認不出來，整個下午都誤報「頁面太慢」，手機也沒提醒要重新登入。
+const LOGGED_OUT_JS = `(() => {
+  if (document.querySelector('[aria-label="設定"],[aria-label="Settings"]')) return false;
+  if (document.querySelector('a[href*="login"],button[data-testid*=login]')) return true;
+  return [...document.querySelectorAll('button,a,[role=button]')].some((e) => /^(登入|Log ?in|Sign ?in)$/i.test((e.innerText || '').trim()));
+})()`;
+
 // 在已經開好的分頁（cdp 連線 c）打開設定視窗，只讀視窗裡的文字（不讀聊天內容）。最多等 75 秒
 async function readMusePage(c, timeoutMs = 75000) {
   const ev = async (expr) => { const r = await c.send("Runtime.evaluate", { expression: expr, returnByValue: true }); return r.result && r.result.result ? r.result.result.value : null; };
@@ -64,12 +73,14 @@ async function readMusePage(c, timeoutMs = 75000) {
   await c.send("Page.navigate", { url: URL_HOME });
   const end = Date.now() + timeoutMs;
   // stage：做到哪一步（讀不到時寫進記錄，才知道是頁面太慢還是 Meta 改版）
-  let href = "", text = "", loginPage = false, opened = false, stage = "頁面載入中", waitDialog = 0;
+  let href = "", text = "", loginPage = false, opened = false, stage = "頁面載入中", waitDialog = 0, loggedOut = 0;
   while (Date.now() < end) {
     await sleep(2000);
     href = (await ev("location.href")) || "";
     if (!href || href === "about:blank") continue; // 電腦很忙時還沒開始載入，不是登入頁
-    loginPage = !/^https:\/\/muse\.ai\//.test(href) || !!(await ev("!!document.querySelector('a[href*=\"login\"],button[data-testid*=login]') && !document.querySelector('[aria-label=\"設定\"],[aria-label=\"Settings\"]')"));
+    // 連續兩次都是沒登入才算（已登入時，首頁也可能先閃一下）
+    loggedOut = !/^https:\/\/muse\.ai\//.test(href) || (await ev(LOGGED_OUT_JS)) ? loggedOut + 1 : 0;
+    loginPage = loggedOut >= 2;
     if (loginPage) break;
     // 左下角「設定」按鈕出現 = 頁面載好了
     const btn = await ev("(()=>{const e=document.querySelector('[aria-label=\"設定\"],[aria-label=\"Settings\"]');if(!e)return null;const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()");
@@ -100,7 +111,7 @@ function museResult({ text, loginPage, stage }) {
   return { ok: false, error: "parse", stage, sample: String(text).slice(0, 600) };
 }
 
-module.exports = { parseMuse, parseResetDate, readMusePage, museResult };
+module.exports = { parseMuse, parseResetDate, readMusePage, museResult, LOGGED_OUT_JS };
 
 if (require.main === module) {
   const [, , edge, profile, flag] = process.argv;

@@ -92,6 +92,14 @@ const cases = [
     const s = require("fs").readFileSync(require("path").join(__dirname, "..", "pc", "read-muse-usage.js"), "utf8");
     return s.includes('if (!href || href === "about:blank") continue;') && s.includes("if (!text && ++waitDialog >= 3) opened = false;");
   }],
+  ["被登出的新首頁（只有文字的「登入」按鈕）→ 認得出要重新登入；已登入、還在載入都不誤判（2026-12-23）", () => {
+    const { LOGGED_OUT_JS } = require("../pc/read-muse-usage.js");
+    const check = (buttons, settings) => require("vm").runInNewContext(LOGGED_OUT_JS, { document: {
+      querySelector: (s) => (s.includes("aria-label") && settings ? {} : null),
+      querySelectorAll: () => buttons.map((innerText) => ({ innerText })) } });
+    return check(["下載應用程式", "登入", "使用其他帳號"], false) === true && check(["Log in"], false) === true &&
+      check(["登入"], true) === false && check([], false) === false && check(["怎麼登入 Google 帳號"], false) === false;
+  }],
   ["Gemini、Muse 只開一次 Edge、兩個分頁同時讀（電腦忙時啟動 Edge 要 20～60 秒，以前一次執行要付兩次）", () => {
     const s = require("fs").readFileSync(require("path").join(__dirname, "..", "pc", "read-edge-usage.js"), "utf8");
     return /Promise\.all\(\[\s*one\(port, readGeminiPage/.test(s) && /one\(port, readMusePage/.test(s) && (s.match(/withEdge\(/g) || []).length === 1;
